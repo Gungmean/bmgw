@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "VITE_STAGE_TRANSPORT=poll npm run build",
+  "outputDirectory": "dist",
+  "regions": ["icn1"],
+  "rewrites": [
+    { "source": "/api/:operation(state|voter|vote|login|admin)", "destination": "/api/stage?operation=:operation" },
+    { "source": "/:screen(display|admin|vote)", "destination": "/index.html" }
+  ]
+}

@@ -1,0 +1,416 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowRight, Check, CircleHelp, Clock3, Eye, EyeOff, ExternalLink, LockKeyhole, Maximize, MicVocal, Play, QrCode, RotateCcw, Square, X } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import './style.css';
+
+const statusText = { ready: '투표 대기', open: '투표 진행 중', closed: '투표 마감' };
+const route = location.pathname.replace(/\/+$/, '');
+
+async function api(path, body) {
+  const response = await fetch('/api/' + path, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+  return data;
+}
+
+function useLive(view = 'vote') {
+  const [game, setGame] = useState(null);
+  const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    if (import.meta.env.VITE_STAGE_TRANSPORT === 'poll') {
+      const controller = new AbortController();
+      let timer;
+      async function refresh() {
+        try {
+          const response = await fetch(`/api/state?view=${view}`, { signal: controller.signal });
+          if (!response.ok) throw new Error('Stage unavailable');
+          const data = await response.json();
+          const age = Math.max(0, Number(response.headers.get('age')) || 0) * 1000;
+          if (!controller.signal.aborted) {
+            setGame({ ...data, received: performance.now(), now: data.now + age });
+            setConnected(true);
+          }
+        } catch {
+          if (!controller.signal.aborted) setConnected(false);
+        } finally {
+          if (!controller.signal.aborted) timer = setTimeout(refresh, view === 'display' ? 350 : 1250 + Math.random() * 500);
+        }
+      }
+      refresh();
+      return () => { controller.abort(); clearTimeout(timer); };
+    }
+    const feed = new EventSource('/api/events');
+    feed.onmessage = event => {
+      const game = JSON.parse(event.data);
+      setGame({ ...game, received: performance.now() });
+      setConnected(true);
+    };
+    feed.onerror = () => setConnected(false);
+    return () => feed.close();
+  }, [view]);
+  return [game, connected];
+}
+
+function useSeconds(game) {
+  const [clock, setClock] = useState(() => performance.now());
+  useEffect(() => {
+    if (!game?.endsAt) return;
+    const timer = setInterval(() => setClock(performance.now()), 100);
+    return () => clearInterval(timer);
+  }, [game?.endsAt]);
+  if (!game?.endsAt) return game?.phase === 'closed' ? 0 : game?.duration || 0;
+  return Math.max(0, Math.ceil((game.endsAt - game.now - Math.max(0, clock - game.received)) / 1000));
+}
+
+const revealTiming = { title: 1150, together: 1850, pause: 500, lead: 1400 };
+
+function useReveal(game, reveal) {
+  const [clock, setClock] = useState(0);
+  const start = reveal && game.received + reveal.at - game.now;
+  const speed = reveal?.speed ?? 1;
+  const tied = reveal && reveal.scores[0] === reveal.scores[1];
+  const countStart = revealTiming.title + revealTiming.together + (tied ? 0 : revealTiming.pause);
+  const end = countStart + (tied ? 0 : revealTiming.lead);
+  useEffect(() => {
+    if (start == null || (performance.now() - start) * speed >= end) return;
+    let frame;
+    function tick(now) {
+      setClock(now);
+      if ((now - start) * speed < end) frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [start, end, speed]);
+
+  if (!reveal) return null;
+  const elapsed = (Math.max(clock, game.received) - start) * speed;
+  if (elapsed >= end) return null;
+  const lower = Math.min(...reveal.scores);
+  const progress = (delay, duration) => Math.min(1, Math.max(0, (elapsed - delay) / duration));
+  const shared = Math.floor(lower * progress(revealTiming.title, revealTiming.together));
+  const lead = progress(countStart, revealTiming.lead);
+  return {
+    title: elapsed < revealTiming.title,
+    scores: reveal.scores.map(score => shared + Math.floor((score - lower) * lead)),
+  };
+}
+
+const timerText = seconds => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+
+function Brand() {
+  return <div className="brand"><span className="brand-mark"><MicVocal size={19} /></span><span>가면의 무대</span></div>;
+}
+
+function Status({ phase, connected = true }) {
+  return <span className={`status ${connected ? phase : 'offline'}`}><i />{connected ? statusText[phase] : '연결 확인 중'}</span>;
+}
+
+function Portrait({ candidate }) {
+  return candidate ? <img src={candidate.image} alt={candidate.name} /> : <div className="empty-portrait"><CircleHelp /></div>;
+}
+
+function QR({ url, size = 150 }) {
+  return <div className="qr"><QRCodeSVG value={url} size={size} marginSize={3} aria-label="관객 투표 QR 코드" /></div>;
+}
+
+function VoteLights({ total, choices, shownScores, rehearsal }) {
+  const rehearsalChoices = useMemo(() => {
+    if (!rehearsal) return null;
+    const [left, right] = rehearsal.scores;
+    const paired = Math.min(left, right) * 2;
+    return Array.from({ length: left + right }, (_, index) => index < paired ? index % 2 : Number(right > left));
+  }, [rehearsal]);
+  const colors = rehearsalChoices || choices;
+  const lit = rehearsalChoices?.length ?? total;
+  const remaining = shownScores ? [...shownScores] : [0, 0];
+  const slots = Math.max(450, Math.ceil(lit / 90) * 90);
+
+  return <div className={`vote-lights${slots > 900 ? ' dense' : ''}`} role="img" aria-label={`접수된 투표 ${lit}표`}>
+    {Array.from({ length: slots }, (_, index) => {
+      const choice = colors?.[index];
+      const color = choice != null && remaining[choice] > 0 ? (choice === 0 ? 'red' : 'blue') : '';
+      if (color) remaining[choice]--;
+      const phase = index < lit ? ` lit ${color || 'white'}` : '';
+      return <i key={index} aria-hidden="true" className={`vote-light${phase}`} style={{ '--light-delay': `${index % 6 * 12}ms` }} />;
+    })}
+  </div>;
+}
+
+function Display() {
+  const [game, connected] = useLive('display');
+  const [showQR, setShowQR] = useState(false);
+  const [fullError, setFullError] = useState('');
+  const seconds = useSeconds(game);
+  const { contestants = [], scores, phase, visible, name, voteUrl, rehearsal } = game || {};
+  const reveal = useReveal(game, rehearsal || game?.reveal);
+  const scoreVisible = visible || !!rehearsal;
+  const shownScores = reveal?.scores || rehearsal?.scores || scores;
+  const finalCountdown = phase === 'open' && seconds > 0 && seconds <= 5;
+  useEffect(() => {
+    const close = event => { if (event.key === 'Escape') setShowQR(false); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, []);
+  async function fullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+      setFullError('');
+    } catch {
+      setFullError('이 브라우저에서는 전체 화면을 열 수 없어요.');
+    }
+  }
+  return <div className="display">
+    <header className="stage-header">
+      <div className="stage-tools">
+        <button onClick={() => setShowQR(true)} disabled={!game}><QrCode size={18} /> <span>투표 QR</span></button>
+        <button onClick={fullscreen} aria-label="전체 화면 전환"><Maximize size={18} /></button>
+      </div>
+    </header>
+    {fullError && <p className="stage-error" role="status">{fullError}</p>}
+    <main className="stage">
+      <div className="stage-heading">
+        <span className="stage-index">{rehearsal ? '예시 투표수 · 리허설' : game ? `대결 0${game.active + 1} / 03` : '대결 연결 중'}</span>
+        <h1>{name || '가면의 무대'}</h1>
+      </div>
+      <div className="duel">
+        {[0, 1].map(index => {
+          const candidate = contestants[index];
+          const winning = !reveal && scoreVisible && (phase === 'closed' || rehearsal) && shownScores?.[index] > shownScores?.[1 - index];
+          return <article key={index} className={`stage-card side-${index}${winning ? ' winning' : ''}`}>
+            <div className="stage-portrait"><Portrait candidate={candidate} /></div>
+            <div className="stage-score">
+              <h2>{candidate?.name || '대결 대기'}</h2>
+              <div className="score" aria-label={scoreVisible ? `${shownScores?.[index] ?? 0}표` : '득표수 비공개'}>
+                {scoreVisible ? <>{shownScores?.[index] ?? 0}<small>표</small></> : <span className="hidden-score">‒‒</span>}
+              </div>
+            </div>
+          </article>;
+        })}
+        <div className="versus" aria-hidden="true">VS</div>
+      </div>
+      <VoteLights key={game?.attempt} total={game?.voteTotal ?? 0} choices={game?.voteSides}
+        shownScores={scoreVisible ? shownScores : null} rehearsal={rehearsal} />
+      <div className="stage-footer">
+        <Status phase={phase} connected={connected} />
+        <div className={`stage-timer ${phase === 'open' && seconds <= 5 ? 'urgent' : ''}`} aria-label="투표 시간">
+          <Clock3 size={22} /><strong>{timerText(seconds)}</strong>
+        </div>
+        <div className="stage-progress"><i style={{ width: `${game ? seconds / game.duration * 100 : 0}%` }} /></div>
+      </div>
+    </main>
+    {finalCountdown && <div className="stage-countdown" role="timer" aria-label={`투표 마감까지 ${seconds}초`}>
+      <div className="countdown-face">
+        <span>투표 마감까지</span>
+        <strong key={seconds}>{seconds}</strong>
+      </div>
+    </div>}
+    {reveal?.title && !finalCountdown && <div className="score-announcement" role="status">
+      <strong>투표수 공개!</strong>
+    </div>}
+    {showQR && voteUrl && <div className="modal-backdrop" onClick={() => setShowQR(false)}>
+      <section className="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="qr-title" onClick={event => event.stopPropagation()}>
+        <button className="dialog-close" onClick={() => setShowQR(false)} aria-label="닫기" autoFocus><X /></button>
+        <h2 id="qr-title">휴대폰으로 투표하기</h2>
+        <QR url={voteUrl} size={265} /><a href={voteUrl}>{voteUrl}</a>
+      </section>
+    </div>}
+  </div>;
+}
+
+function Vote() {
+  const [game, connected] = useLive();
+  const seconds = useSeconds(game);
+  const [choice, setChoice] = useState(null);
+  const [receipt, setReceipt] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const attempt = game?.attempt;
+  useEffect(() => {
+    if (!attempt) return;
+    let active = true;
+    setChoice(null);
+    setError('');
+    let retry;
+    const load = () => api('voter').then(data => {
+      if (active && data.attempt === attempt) setReceipt(data);
+    }).catch(() => {
+      if (active) retry = setTimeout(load, 1000);
+    });
+    load();
+    return () => { active = false; clearTimeout(retry); };
+  }, [attempt, connected]);
+  const ready = !!attempt && receipt?.attempt === attempt;
+  const submitted = ready && receipt.selection;
+  const open = connected && game?.phase === 'open' && seconds > 0;
+  async function submit(event) {
+    event.preventDefault();
+    if (!open || !ready || !choice || submitted || busy) return;
+    setBusy(true);
+    setError('');
+    try { setReceipt(await api('vote', { attempt, candidate: choice })); }
+    catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  }
+  return <div className="vote-page">
+    <header className="vote-header"><Brand /><Status phase={game?.phase} connected={connected} /></header>
+    <main className="vote-main">
+      <div className="vote-heading">
+        <span>{game?.name || '현장 투표'}</span>
+        <h1>{submitted ? '투표를 완료했어요' : '한 사람을 선택하세요'}</h1>
+        <p>{submitted ? '이 화면에서 다음 대결을 기다려 주세요.' : game?.phase === 'ready' ? '투표가 시작되면 후보를 선택할 수 있어요.' : '대결마다 한 표를 낼 수 있어요.'}</p>
+      </div>
+      <div className="vote-clock"><Clock3 size={17} /><span>{timerText(seconds)}</span></div>
+      <form onSubmit={submit}>
+        <fieldset className="vote-options" disabled={!open || !ready || !!submitted || busy} aria-label="투표할 후보">
+          {(game?.contestants || [null, null]).map((candidate, index) => {
+            const selected = !!candidate && (submitted || choice) === candidate.id;
+            return <label key={index} className={`vote-option side-${index} ${selected ? 'selected' : ''}`}>
+              <input type="radio" name="candidate" value={candidate?.id || ''} checked={selected}
+                disabled={!candidate} onChange={() => setChoice(candidate?.id)} />
+              <div className="vote-image"><Portrait candidate={candidate} /></div>
+              <span className="vote-caption">{candidate?.name || '대결 대기'}<i>{selected && <Check size={14} />}</i></span>
+            </label>;
+          })}
+        </fieldset>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="vote-submit" type="submit" disabled={!open || !ready || !choice || !!submitted || busy}>
+          {submitted ? <><Check size={19} /> 제출 완료</> : busy ? '제출 중' : open ? '투표하기' : game?.phase === 'closed' ? '투표 마감' : '투표 시작 대기'}
+        </button>
+      </form>
+    </main>
+  </div>;
+}
+
+function Admin() {
+  const [game, setGame] = useState(null);
+  const [locked, setLocked] = useState(false);
+  const [code, setCode] = useState('');
+  const [seconds, setSeconds] = useState(20);
+  const [example, setExample] = useState(['241', '159']);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const timeLeft = useSeconds(game);
+  const update = data => setGame({ ...data, received: performance.now() });
+  useEffect(() => {
+    let active = true;
+    let timer;
+    async function refresh() {
+      try {
+        const data = await api('admin');
+        if (active) { update(data); setLocked(false); }
+      } catch (error) {
+        if (active && error.status === 401) { setLocked(true); setGame(null); }
+      } finally {
+        if (active) timer = setTimeout(refresh, 650);
+      }
+    }
+    refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, []);
+  useEffect(() => {
+    if (game?.attempt) setSeconds(game.duration);
+  }, [game?.attempt, game?.duration]);
+  async function login(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try { update(await api('login', { code })); setLocked(false); setCode(''); }
+    catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  }
+  async function action(action, options = {}) {
+    if (busy) return;
+    if (action === 'reset' && !confirm('모든 대결과 투표를 초기화할까요?')) return;
+    setBusy(true);
+    setError('');
+    try {
+      update(await api('admin', { action, seconds: Number(seconds), attempt: game.attempt,
+        ...(action === 'rehearse' && { scores: example.map(Number) }), ...options }));
+    }
+    catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  }
+  if (!game || locked) return <div className="admin-page">
+    <header className="admin-header"><Brand /><a href="/display">강당 화면 <ExternalLink size={15} /></a></header>
+    <main className="login-panel">
+      <LockKeyhole size={23} />
+      <h1>관리자 로그인</h1>
+      <p>{locked ? '서버를 실행한 터미널의 관리자 코드를 입력하세요.' : '서버에 연결하는 중이에요.'}</p>
+      {locked && <form onSubmit={login}>
+        <label htmlFor="admin-code">관리자 코드</label>
+        <input id="admin-code" type="password" value={code} onChange={event => setCode(event.target.value)} required />
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="primary" disabled={busy}>로그인 <ArrowRight size={17} /></button>
+      </form>}
+    </main>
+  </div>;
+
+  const { phase, scores, contestants, visible, name, rounds, winner, voteUrl, rehearsal, revealSpeed } = game;
+  const total = scores.reduce((sum, score) => sum + score, 0);
+  const finished = phase === 'closed';
+  return <div className="admin-page">
+    <header className="admin-header">
+      <Brand /><nav><a href="/vote" target="_blank" rel="noreferrer">투표 화면 <ExternalLink size={15} /></a><a href="/display" target="_blank" rel="noreferrer">강당 화면 <ExternalLink size={15} /></a></nav>
+    </header>
+    <main className="admin-main" data-ui>
+      <div className="admin-title"><h1>대결 운영</h1><button className="muted-button" onClick={() => action('reset')} disabled={busy}><RotateCcw size={15} /> 전체 초기화</button></div>
+      <div className="admin-grid">
+        <div className="admin-stack">
+          <section className="admin-panel control-panel">
+            <div className="panel-title"><h2>{name}</h2><Status phase={phase} /></div>
+            <div className="metrics"><div><span>현재 집계</span><strong>{total}<small>표</small></strong></div><div><span>남은 시간</span><strong>{timerText(timeLeft)}</strong></div><div><span>강당 득표수</span><strong>{rehearsal ? '예시 공개' : visible ? '공개' : '숨김'}</strong></div></div>
+            <div className="admin-candidates">{contestants.map((candidate, index) => <div className="admin-candidate" key={index}>
+              <div className="mini-portrait"><Portrait candidate={candidate} /></div><strong>{candidate?.name || '대결 대기'}</strong><span>{scores[index]}표</span>
+            </div>)}</div>
+            {finished && <p className="result-line">{winner ? `${game.active === 2 ? '우승' : '결승 진출'} · ${winner.name}` : total ? '동점이에요. 재투표할 수 있어요.' : '접수된 표가 없어요. 다시 투표를 열 수 있어요.'}</p>}
+            {error && <p className="error" role="alert">{error}</p>}
+            <div className="admin-actions">
+              <label className="time-input">공개 연출 속도
+                <select value={revealSpeed ?? 1} disabled={busy} onChange={event => action('revealSpeed', { speed: Number(event.target.value) })}>
+                  {[0.5, 0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}배</option>)}
+                </select>
+              </label>
+              {phase === 'ready' && <><label className="time-input">투표 시간 <input type="number" value={seconds} min="5" max="180" onChange={event => setSeconds(event.target.value)} /> 초</label><button className="primary" onClick={() => action('start')} disabled={busy}><Play size={16} /> 투표 시작</button></>}
+              {phase === 'open' && <button className="primary" onClick={() => action('close')} disabled={busy}><Square size={15} /> 지금 마감</button>}
+              {phase !== 'ready' && <button onClick={() => action('visibility')} disabled={busy}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}{visible ? '투표수 숨기기' : '투표수 공개'}</button>}
+              {finished && !winner && <button onClick={() => action('revote')} disabled={busy}><RotateCcw size={16} /> 재투표 준비</button>}
+              {finished && winner && game.active < 2 && <button className="primary" onClick={() => action('next')} disabled={busy || !visible}>다음 대결 <ArrowRight size={17} /></button>}
+            </div>
+          </section>
+          <section className="admin-panel rehearsal">
+            <h2>예시 투표수</h2>
+            <p>{phase === 'open' ? '투표 마감 후 예시를 공개할 수 있어요.' : '강당 화면에서 공개 연출을 미리 볼 수 있어요. 실제 집계에는 반영되지 않아요.'}</p>
+            <form onSubmit={event => { event.preventDefault(); action('rehearse'); }}>
+              <div className="rehearsal-fields">
+                {contestants.map((candidate, index) => <label key={index}>
+                  {candidate?.name || `후보 ${index + 1}`}
+                  <input type="number" min="0" max="999" step="1" required value={example[index]}
+                    disabled={phase === 'open'} onChange={event => setExample(values => values.map((value, position) => position === index ? event.target.value : value))} />
+                </label>)}
+              </div>
+              <div className="admin-actions">
+                <button type="submit" disabled={busy || phase === 'open'}><Eye size={17} /> 예시 투표수 공개</button>
+                {rehearsal && <button type="button" onClick={() => action('endRehearsal')} disabled={busy}><Square size={15} /> 예시 종료</button>}
+              </div>
+            </form>
+          </section>
+          <section className="admin-panel schedule">
+            <h2>대진표</h2>
+            {rounds.map((round, index) => <div className={index === game.active ? 'current-match' : ''} key={round.name}>
+              <strong>{round.name}</strong><span>{round.contestants.map(candidate => candidate?.name || '준결승 승자').join('  /  ')}</span><small>{round.winner ? `${round.winner.name} 승` : index === game.active ? statusText[phase] : '대기'}</small>
+            </div>)}
+          </section>
+        </div>
+        <aside className="admin-panel admin-qr"><h2>관객 투표 QR</h2><QR url={voteUrl} size={176} /><a href={voteUrl} target="_blank" rel="noreferrer">{voteUrl}<ExternalLink size={14} /></a></aside>
+      </div>
+    </main>
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(route === '/admin' ? <Admin /> : route === '/vote' ? <Vote /> : <Display />);

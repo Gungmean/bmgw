@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0a0b15" />
+    <title>가면의 무대</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <main id="file-help" hidden style="max-width: 34rem; margin: 12vh auto; padding: 1.5rem; font-family: system-ui, sans-serif; line-height: 1.7">
+      <h1>가면의 무대</h1>
+      <p>이 앱은 로컬 서버에서 실행해요. 서버가 켜져 있으면 아래 링크로 접속하세요.</p>
+      <ul>
+        <li><a href="http://localhost:5173/display">강당 화면</a></li>
+        <li><a href="http://localhost:5173/admin">관리자 화면</a></li>
+        <li><a href="http://localhost:5173/vote">투표 화면</a></li>
+      </ul>
+      <p>서버가 꺼져 있으면 프로젝트 폴더에서 <code>npm.cmd start</code>를 실행하세요.</p>
+    </main>
+    <script>
+      if (location.protocol === 'file:') document.getElementById('file-help').hidden = false;
+    </script>
+    <script type="module">
+      if (location.protocol !== 'file:') import('/src/main.jsx');
+    </script>
+  </body>
+</html>
