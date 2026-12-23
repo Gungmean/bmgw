@@ -15,8 +15,11 @@ function db() {
   if (!database) {
     const url = new URL(process.env.SUPABASE_DB_URL);
     const local = ['localhost', '127.0.0.1'].includes(url.hostname);
+    const ca = process.env.SUPABASE_DB_CA_BASE64
+      ? Buffer.from(process.env.SUPABASE_DB_CA_BASE64, 'base64').toString('utf8')
+      : undefined;
     database = postgres(url.href, { prepare: false, max: 1, max_pipeline: 1, idle_timeout: 15, connect_timeout: 6,
-      ssl: local ? false : { rejectUnauthorized: true } });
+      ssl: local ? false : { rejectUnauthorized: true, ca } });
   }
   return database;
 }

@@ -11,6 +11,7 @@
 | 변수 | 값 |
 | --- | --- |
 | `SUPABASE_DB_URL` | Supabase **Connect → Transaction pooler**의 연결 문자열. 데이터베이스 비밀번호를 포함합니다. |
+| `SUPABASE_DB_CA_BASE64` | Supabase **Database Settings**에서 내려받은 루트 인증서(PEM)를 Base64로 인코딩한 값 |
 | `ADMIN_CODE` | 16자 이상의 새 랜덤 운영 코드 |
 | `PUBLIC_ORIGIN` | 배포받은 공개 HTTPS 주소. 예를 들어 `https://bmgw.example.com` |
 
