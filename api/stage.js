@@ -56,6 +56,30 @@ const database = {
   },
 };
 
+async function castBallot(attempt, voter, candidate) {
+  const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_BALLOT_GATEWAY_KEY } = process.env;
+  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !SUPABASE_BALLOT_GATEWAY_KEY) {
+    const [ballot] = (await database.query('select * from bmgw.cast_ballot($1, $2, $3)', [attempt, voter, candidate])).rows;
+    return ballot;
+  }
+
+  const endpoint = new URL('/rest/v1/rpc/bmgw_submit_ballot', SUPABASE_URL);
+  const result = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      'content-type': 'application/json',
+      'x-bmgw-ballot-key': SUPABASE_BALLOT_GATEWAY_KEY,
+    },
+    body: JSON.stringify({ expected_attempt: attempt, voter_id: voter, candidate_id: candidate }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!result.ok) throw new Error(`Ballot gateway HTTP ${result.status}`);
+  const [ballot] = await result.json();
+  if (!ballot || ![200, 400, 409, 410].includes(ballot.status)) throw new Error('Invalid ballot gateway response');
+  return ballot;
+}
+
 const same = (a, b) => {
   const lhs = Buffer.from(a || '');
   const rhs = Buffer.from(b || '');
@@ -209,7 +233,7 @@ async function handle(request) {
       if (!voter || !uuid.test(voter)) return response(400, { error: '브라우저에서 쿠키를 허용해 주세요.' });
       const { attempt, candidate } = await bodyOf(request);
       if (typeof attempt !== 'string' || !uuid.test(attempt) || typeof candidate !== 'string') return response(400, { error: errors[400] });
-      const [result] = (await database.query('select * from bmgw.cast_ballot($1, $2, $3)', [attempt, voter, candidate])).rows;
+      const result = await castBallot(attempt, voter, candidate);
       return result.status === 200
         ? response(200, { attempt, selection: result.selection })
         : response(result.status === 410 ? 409 : result.status, { error: errors[result.status] });

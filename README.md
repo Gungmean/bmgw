@@ -12,12 +12,15 @@
 | --- | --- |
 | `SUPABASE_DB_URL` | Supabase **Connect → Transaction pooler**의 연결 문자열. 데이터베이스 비밀번호를 포함합니다. |
 | `SUPABASE_DB_CA_BASE64` | Supabase **Database Settings**에서 내려받은 루트 인증서(PEM)를 Base64로 인코딩한 값 |
+| `SUPABASE_URL` | Supabase 프로젝트의 HTTPS API 주소 |
+| `SUPABASE_PUBLISHABLE_KEY` | Supabase 프로젝트의 publishable 키 |
+| `SUPABASE_BALLOT_GATEWAY_KEY` | 투표 서버 전용 64자 랜덤 16진수 키. Supabase의 `bmgw.ballot_gateway_auth`에는 키의 SHA-256 해시만 등록합니다. |
 | `ADMIN_CODE` | 16자 이상의 새 랜덤 운영 코드 |
 | `PUBLIC_ORIGIN` | 배포받은 공개 HTTPS 주소. 예를 들어 `https://bmgw.example.com` |
 
 같은 공개 주소에서 `/display`, `/admin`, `/vote`를 엽니다. 투표 QR은 `PUBLIC_ORIGIN`의 `/vote`를 가리킵니다. 데이터베이스 연결 정보와 관리자 코드는 Vercel 서버 변수로만 사용합니다.
 
-Vercel Functions는 Supabase Postgres에 투표를 저장합니다. 강당 화면은 짧은 간격으로 집계를 읽고, 관객 화면은 브라우저별 연결을 계속 열어두는 대신 캐시되는 대결 상태를 주기적으로 읽습니다. Supabase Realtime 구독은 필요 없습니다.
+Vercel Functions는 Supabase Data API를 통해 투표를 저장합니다. 강당 화면은 짧은 간격으로 집계를 읽고, 관객 화면은 캐시되는 대결 상태를 주기적으로 읽습니다. Supabase Realtime 구독은 필요 없습니다.
 
 [Vercel 프로젝트 가져오기](https://vercel.com/docs/git/vercel-for-github) · [Supabase 연결 문자열](https://supabase.com/docs/guides/database/connecting-to-postgres)
 
