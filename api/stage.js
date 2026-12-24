@@ -3,7 +3,7 @@ import pg from 'pg';
 import { attachDatabasePool } from '@vercel/functions';
 import { applyCommand, closeRound, currentRound, freshState, roundSides, stageSnapshot } from '../stage-domain.js';
 
-let database;
+const pools = new Map();
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const day = 86_400_000;
 const errors = {
@@ -12,14 +12,15 @@ const errors = {
   410: '투표가 마감되었어요.',
 };
 
-function db() {
-  if (!database) {
+function pool(mode = 'transaction') {
+  if (!pools.has(mode)) {
     const url = new URL(process.env.SUPABASE_DB_URL);
     const local = ['localhost', '127.0.0.1'].includes(url.hostname);
+    if (mode === 'session') url.port = '5432';
     const ca = process.env.SUPABASE_DB_CA_BASE64
       ? Buffer.from(process.env.SUPABASE_DB_CA_BASE64, 'base64').toString('utf8')
       : undefined;
-    database = new pg.Pool({
+    const database = new pg.Pool({
       connectionString: url.href,
       max: 1,
       idleTimeoutMillis: 5000,
@@ -28,9 +29,32 @@ function db() {
     });
     database.on('error', error => console.error('Stage idle connection failed', error.code || error.name));
     if (process.env.VERCEL) attachDatabasePool(database);
+    pools.set(mode, database);
   }
-  return database;
+  return pools.get(mode);
 }
+
+function canUseSessionPool(error) {
+  const url = new URL(process.env.SUPABASE_DB_URL);
+  return url.hostname.endsWith('.pooler.supabase.com') && url.port === '6543' &&
+    error.code === 'XX000' && /EMAXCONN|max client connections/i.test(error.message);
+}
+
+async function connect() {
+  try { return await pool().connect(); }
+  catch (error) {
+    if (!canUseSessionPool(error)) throw error;
+    return pool('session').connect();
+  }
+}
+
+const database = {
+  async query(statement, parameters) {
+    const client = await connect();
+    try { return await client.query(statement, parameters); }
+    finally { client.release(); }
+  },
+};
 
 const same = (a, b) => {
   const lhs = Buffer.from(a || '');
@@ -101,7 +125,7 @@ function makeSnapshot(state, now, voteUrl, ballots, total, admin, showDisplay) {
 }
 
 async function publicState(request, voteUrl) {
-  const sql = db();
+  const sql = database;
   const showDisplay = new URL(request.url).searchParams.get('view') === 'display';
   let [row] = await readPublic(sql, showDisplay);
   if (!row) {
@@ -113,7 +137,7 @@ async function publicState(request, voteUrl) {
 }
 
 async function transaction(operation) {
-  const client = await db().connect();
+  const client = await connect();
   try {
     await client.query('begin');
     const result = await operation(client);
@@ -173,9 +197,9 @@ async function handle(request) {
       const existing = readCookie(request, 'stage_voter');
       const voter = existing && uuid.test(existing) ? existing : randomUUID();
       const requestedAttempt = url.searchParams.get('attempt');
-      const attempt = uuid.test(requestedAttempt || '') ? requestedAttempt : currentRound(await readState(db())).attempt;
+      const attempt = uuid.test(requestedAttempt || '') ? requestedAttempt : currentRound(await readState(database)).attempt;
       const [ballot] = voter === existing
-        ? (await db().query('select candidate from bmgw.ballots where attempt = $1 and voter = $2', [attempt, voter])).rows
+        ? (await database.query('select candidate from bmgw.ballots where attempt = $1 and voter = $2', [attempt, voter])).rows
         : [];
       const headers = voter === existing ? {} : { 'Set-Cookie': cookie(request, 'stage_voter', voter) };
       return response(200, { attempt, selection: ballot?.candidate || null }, headers);
@@ -185,7 +209,7 @@ async function handle(request) {
       if (!voter || !uuid.test(voter)) return response(400, { error: '브라우저에서 쿠키를 허용해 주세요.' });
       const { attempt, candidate } = await bodyOf(request);
       if (typeof attempt !== 'string' || !uuid.test(attempt) || typeof candidate !== 'string') return response(400, { error: errors[400] });
-      const [result] = (await db().query('select * from bmgw.cast_ballot($1, $2, $3)', [attempt, voter, candidate])).rows;
+      const [result] = (await database.query('select * from bmgw.cast_ballot($1, $2, $3)', [attempt, voter, candidate])).rows;
       return result.status === 200
         ? response(200, { attempt, selection: result.selection })
         : response(result.status === 410 ? 409 : result.status, { error: errors[result.status] });
