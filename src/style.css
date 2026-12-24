@@ -94,7 +94,6 @@ img { display: block; width: 100%; height: 100%; object-fit: cover; }
 }
 .vote-light {
   width: min(70%, 13px);
-  border-radius: 2px;
   background: #29263a;
 }
 .vote-light.lit {
@@ -120,7 +119,6 @@ img { display: block; width: 100%; height: 100%; object-fit: cover; }
   width: min(50%, 15px);
   max-height: 80%;
   aspect-ratio: 1;
-  border-radius: 50%;
 }
 .results-lit .vote-light.white { background: #d5cfdd; }
 .results-lit .vote-light.red { box-shadow: 0 0 13px #ff536080; }
