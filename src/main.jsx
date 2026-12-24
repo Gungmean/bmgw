@@ -150,6 +150,7 @@ function Display() {
   const reveal = useReveal(game, rehearsal || game?.reveal);
   const scoreVisible = visible || !!rehearsal;
   const shownScores = reveal?.scores || rehearsal?.scores || scores;
+  const fillStageWithLights = scoreVisible && shownScores?.some(score => score > 0);
   const finalCountdown = phase === 'open' && seconds > 0 && seconds <= 5;
   useEffect(() => {
     const close = event => { if (event.key === 'Escape') setShowQR(false); };
@@ -165,7 +166,7 @@ function Display() {
       setFullError('이 브라우저에서는 전체 화면을 열 수 없어요.');
     }
   }
-  return <div className="display">
+  return <div className={`display${fillStageWithLights ? ' results-lit' : ''}`}>
     <header className="stage-header">
       <div className="stage-tools">
         <button onClick={() => setShowQR(true)} disabled={!game}><QrCode size={18} /> <span>투표 QR</span></button>
@@ -194,8 +195,10 @@ function Display() {
         })}
         <div className="versus" aria-hidden="true">VS</div>
       </div>
-      <VoteLights key={game?.attempt} total={game?.voteTotal ?? 0} choices={game?.voteSides}
-        shownScores={scoreVisible ? shownScores : null} rehearsal={rehearsal} />
+      <div className="vote-lights-slot">
+        <VoteLights key={game?.attempt} total={game?.voteTotal ?? 0} choices={game?.voteSides}
+          shownScores={scoreVisible ? shownScores : null} rehearsal={rehearsal} />
+      </div>
       <div className="stage-footer">
         <Status phase={phase} connected={connected} />
         <div className={`stage-timer ${phase === 'open' && seconds <= 5 ? 'urgent' : ''}`} aria-label="투표 시간">
