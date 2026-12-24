@@ -110,8 +110,8 @@ function Status({ phase, connected = true }) {
   return <span className={`status ${connected ? phase : 'offline'}`}><i />{connected ? statusText[phase] : '연결 확인 중'}</span>;
 }
 
-function Portrait({ candidate }) {
-  return candidate ? <img src={candidate.image} alt={candidate.name} /> : <div className="empty-portrait"><CircleHelp /></div>;
+function Portrait({ candidate, decorative = false }) {
+  return candidate ? <img src={candidate.image} alt={decorative ? '' : candidate.name} /> : <div className="empty-portrait"><CircleHelp /></div>;
 }
 
 function QR({ url, size = 150 }) {
@@ -257,34 +257,25 @@ function Vote() {
     catch (error) { setError(error.message); }
     finally { setBusy(false); }
   }
-  return <div className="vote-page">
-    <header className="vote-header"><Brand /><Status phase={game?.phase} connected={connected} /></header>
-    <main className="vote-main">
-      <div className="vote-heading">
-        <span>{game?.name || '현장 투표'}</span>
-        <h1>{submitted ? '투표를 완료했어요' : '한 사람을 선택하세요'}</h1>
-        <p>{submitted ? '이 화면에서 다음 대결을 기다려 주세요.' : game?.phase === 'ready' ? '투표가 시작되면 후보를 선택할 수 있어요.' : '대결마다 한 표를 낼 수 있어요.'}</p>
-      </div>
-      <div className="vote-clock"><Clock3 size={17} /><span>{timerText(seconds)}</span></div>
-      <form onSubmit={submit}>
-        <fieldset className="vote-options" disabled={!open || !ready || !!submitted || busy} aria-label="투표할 후보">
-          {(game?.contestants || [null, null]).map((candidate, index) => {
-            const selected = !!candidate && (submitted || choice) === candidate.id;
-            return <label key={index} className={`vote-option side-${index} ${selected ? 'selected' : ''}`}>
-              <input type="radio" name="candidate" value={candidate?.id || ''} checked={selected}
-                disabled={!candidate} onChange={() => setChoice(candidate?.id)} />
-              <div className="vote-image"><Portrait candidate={candidate} /></div>
-              <span className="vote-caption">{candidate?.name || '대결 대기'}<i>{selected && <Check size={14} />}</i></span>
-            </label>;
-          })}
-        </fieldset>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="vote-submit" type="submit" disabled={!open || !ready || !choice || !!submitted || busy}>
-          {submitted ? <><Check size={19} /> 제출 완료</> : busy ? '제출 중' : open ? '투표하기' : game?.phase === 'closed' ? '투표 마감' : '투표 시작 대기'}
-        </button>
-      </form>
-    </main>
-  </div>;
+  return <main className="vote-page">
+    <form className="vote-form" onSubmit={submit}>
+      <fieldset className="vote-options" disabled={!open || !ready || !!submitted || busy} aria-label="투표할 후보">
+        {(game?.contestants || [null, null]).map((candidate, index) => {
+          const selected = !!candidate && (submitted || choice) === candidate.id;
+          return <label key={index} className={`vote-option side-${index} ${selected ? 'selected' : ''}`}>
+            <input type="radio" name="candidate" value={candidate?.id || ''} checked={selected}
+              disabled={!candidate} onChange={() => setChoice(candidate?.id)} />
+            <div className="vote-image"><Portrait candidate={candidate} decorative /></div>
+            <span className="vote-caption">{candidate?.name || '대결 대기'}<i aria-hidden="true">{selected && <Check size={14} />}</i></span>
+          </label>;
+        })}
+      </fieldset>
+      <button className="vote-submit" type="submit" disabled={!open || !ready || !choice || !!submitted || busy}>
+        {submitted ? <><Check size={19} /> 제출 완료</> : busy ? '제출 중' : !connected ? '연결 확인 중' : open ? '제출' : game?.phase === 'closed' ? '투표 마감' : '투표 시작 대기'}
+      </button>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  </main>;
 }
 
 function Admin() {
