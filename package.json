@@ -11,8 +11,9 @@
     "start": "node server.mjs"
   },
   "dependencies": {
+    "@vercel/functions": "4.0.8",
     "lucide-react": "^0.577.0",
-    "postgres": "3.4.11",
+    "pg": "8.23.1",
     "qrcode.react": "^4.2.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

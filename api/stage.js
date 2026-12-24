@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import postgres from 'postgres';
+import pg from 'pg';
+import { attachDatabasePool } from '@vercel/functions';
 import { applyCommand, closeRound, currentRound, freshState, roundSides, stageSnapshot } from '../stage-domain.js';
 
 let database;
@@ -18,8 +19,15 @@ function db() {
     const ca = process.env.SUPABASE_DB_CA_BASE64
       ? Buffer.from(process.env.SUPABASE_DB_CA_BASE64, 'base64').toString('utf8')
       : undefined;
-    database = postgres(url.href, { prepare: false, max: 1, max_pipeline: 1, idle_timeout: 15, connect_timeout: 6,
-      ssl: local ? false : { rejectUnauthorized: true, ca } });
+    database = new pg.Pool({
+      connectionString: url.href,
+      max: 1,
+      idleTimeoutMillis: 5000,
+      connectionTimeoutMillis: 6000,
+      ssl: local ? false : { rejectUnauthorized: true, ca },
+    });
+    database.on('error', error => console.error('Stage idle connection failed', error.code || error.name));
+    if (process.env.VERCEL) attachDatabasePool(database);
   }
   return database;
 }
@@ -54,30 +62,32 @@ async function bodyOf(request) {
 }
 
 async function initialize(sql) {
-  await sql`insert into bmgw.event (id, state) values (1, ${sql.json(freshState())})
-    on conflict (id) do nothing`;
+  await sql.query('insert into bmgw.event (id, state) values (1, $1) on conflict (id) do nothing', [freshState()]);
 }
 
 async function readState(sql, lock = false) {
-  const lockClause = lock ? sql`for update` : sql``;
-  let [row] = await sql`select state from bmgw.event where id = 1 ${lockClause}`;
+  const statement = 'select state from bmgw.event where id = 1' + (lock ? ' for update' : '');
+  let [row] = (await sql.query(statement)).rows;
   if (!row) {
     await initialize(sql);
-    [row] = await sql`select state from bmgw.event where id = 1 ${lockClause}`;
+    [row] = (await sql.query(statement)).rows;
   }
   return row.state;
 }
 
-function readPublic(sql, showDisplay) {
-  return sql`
+async function readPublic(sql, showDisplay) {
+  const { rows } = await sql.query(`
     select e.state, clock_timestamp() as now,
-      ${showDisplay ? sql`(select count(*)::int from bmgw.ballots b where b.attempt = (r.active ->> 'attempt')::uuid)` : sql`0`} as total,
-      case when ${showDisplay} and r.active ->> 'visible' = 'true' then
+      case when $1 then
+        (select count(*)::int from bmgw.ballots b where b.attempt = (r.active ->> 'attempt')::uuid)
+      else 0 end as total,
+      case when $1 and r.active ->> 'visible' = 'true' then
         (select array_agg(b.candidate order by b.sequence) from bmgw.ballots b where b.attempt = (r.active ->> 'attempt')::uuid)
       end as ballots
     from bmgw.event e
     cross join lateral (select e.state -> 'rounds' -> ((e.state ->> 'active')::int) as active) r
-    where e.id = 1`;
+    where e.id = 1`, [showDisplay]);
+  return rows;
 }
 
 function makeSnapshot(state, now, voteUrl, ballots, total, admin, showDisplay) {
@@ -102,13 +112,28 @@ async function publicState(request, voteUrl) {
   return response(200, snapshot, showDisplay ? {} : { 'Vercel-CDN-Cache-Control': 'public, s-maxage=1' });
 }
 
+async function transaction(operation) {
+  const client = await db().connect();
+  try {
+    await client.query('begin');
+    const result = await operation(client);
+    await client.query('commit');
+    return result;
+  } catch (error) {
+    try { await client.query('rollback'); } catch { /* Preserve the original error. */ }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function adminState(voteUrl, body) {
-  return db().begin(async sql => {
+  return transaction(async sql => {
     let state = await readState(sql, true);
     const active = currentRound(state);
-    const [row] = await sql`select
-      array(select candidate from bmgw.ballots where attempt = ${active.attempt} order by sequence) as ballots,
-      clock_timestamp() as now`;
+    const [row] = (await sql.query(`select
+      array(select candidate from bmgw.ballots where attempt = $1 order by sequence) as ballots,
+      clock_timestamp() as now`, [active.attempt])).rows;
     const now = row.now.getTime();
     const [left, right] = roundSides(state);
     const scores = [left, right].map(candidate => row.ballots.filter(ballot => ballot === candidate).length);
@@ -118,14 +143,14 @@ async function adminState(voteUrl, body) {
     if (body) {
       if (body.attempt !== active.attempt) return response(409, { error: errors[409] });
       if (body.action === 'reset') {
-        await sql`delete from bmgw.ballots`;
+        await sql.query('delete from bmgw.ballots');
         state = freshState();
       } else {
         const error = applyCommand(state, body, scores, now);
         if (error) return response(409, { error });
       }
     }
-    if (body || expired) await sql`update bmgw.event set state = ${sql.json(state)} where id = 1`;
+    if (body || expired) await sql.query('update bmgw.event set state = $1 where id = 1', [state]);
 
     const ballots = currentRound(state).attempt === active.attempt && body?.action !== 'revote' ? row.ballots : [];
     return response(200, makeSnapshot(state, now, voteUrl, ballots, ballots.length, true, true));
@@ -147,9 +172,11 @@ async function handle(request) {
     if (request.method === 'GET' && operation === 'voter') {
       const existing = readCookie(request, 'stage_voter');
       const voter = existing && uuid.test(existing) ? existing : randomUUID();
-      const sql = db();
-      const { attempt } = currentRound(await readState(sql));
-      const [ballot] = await sql`select candidate from bmgw.ballots where attempt = ${attempt} and voter = ${voter}`;
+      const requestedAttempt = url.searchParams.get('attempt');
+      const attempt = uuid.test(requestedAttempt || '') ? requestedAttempt : currentRound(await readState(db())).attempt;
+      const [ballot] = voter === existing
+        ? (await db().query('select candidate from bmgw.ballots where attempt = $1 and voter = $2', [attempt, voter])).rows
+        : [];
       const headers = voter === existing ? {} : { 'Set-Cookie': cookie(request, 'stage_voter', voter) };
       return response(200, { attempt, selection: ballot?.candidate || null }, headers);
     }
@@ -158,8 +185,7 @@ async function handle(request) {
       if (!voter || !uuid.test(voter)) return response(400, { error: '브라우저에서 쿠키를 허용해 주세요.' });
       const { attempt, candidate } = await bodyOf(request);
       if (typeof attempt !== 'string' || !uuid.test(attempt) || typeof candidate !== 'string') return response(400, { error: errors[400] });
-      const sql = db();
-      const [result] = await sql`select * from bmgw.cast_ballot(${attempt}, ${voter}, ${candidate})`;
+      const [result] = (await db().query('select * from bmgw.cast_ballot($1, $2, $3)', [attempt, voter, candidate])).rows;
       return result.status === 200
         ? response(200, { attempt, selection: result.selection })
         : response(result.status === 410 ? 409 : result.status, { error: errors[result.status] });

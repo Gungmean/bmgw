@@ -237,7 +237,7 @@ function Vote() {
     setChoice(null);
     setError('');
     let retry;
-    const load = () => api('voter').then(data => {
+    const load = () => api(`voter?attempt=${encodeURIComponent(attempt)}`).then(data => {
       if (active && data.attempt === attempt) setReceipt(data);
     }).catch(() => {
       if (active) retry = setTimeout(load, 1000);
