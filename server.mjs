@@ -120,7 +120,7 @@ const vite = process.argv.includes('--dev')
   })
   : null;
 const dist = resolve('dist');
-const contentTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png' };
+const contentTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.woff2': 'font/woff2' };
 
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
