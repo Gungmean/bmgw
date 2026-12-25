@@ -58,17 +58,8 @@ QR에는 기본적으로 서버 PC의 로컬 네트워크 주소가 들어갑니
 
 강당 화면은 접수된 한 표마다 흰 불을 하나 켭니다. 결과를 공개하면 득표수가 올라가는 순서에 맞춰 왼쪽 후보의 표는 빨강, 오른쪽 후보의 표는 파랑으로 바뀝니다.
 
-참가자 이름과 사진 경로는 `candidates.js`에서 수정합니다. 기본 사진은 `public/portraits`에 있습니다. 투표 데이터는 기본값으로 `.data/stage.sqlite`에 저장됩니다.
+참가자 이름은 `candidates.js`에서 수정합니다. 투표 데이터는 기본값으로 `.data/stage.sqlite`에 저장됩니다.
 
 화면에는 KBL 점프체와 코트체를 사용합니다. 업로드된 TTF를 웹용 WOFF2로 변환해 `public/fonts`에 두었습니다. [KBL 공식 서체 안내](https://m.kbl.or.kr/intro/font)
 
 관객 인증은 쿠키 기반이므로 1인 1표 확인 범위는 같은 브라우저입니다. 다른 기기나 브라우저의 동일 사용자를 식별하려면 별도의 투표권 발급이 필요합니다. 이 프로토타입은 관리 PC를 단일 서버로 사용합니다. 행사 전에는 강당 인터넷과 방화벽 설정을 확인하고 실제 좌석에서 QR 접속과 동시 투표를 리허설하세요.
-
-<details>
-<summary>임시 사진 생성 프롬프트</summary>
-
-내장 이미지 생성 도구로 아래 시트를 만든 뒤 네 영역을 잘라 WebP로 저장했습니다.
-
-> Create a single square 2 by 2 contact sheet with exactly four edge-to-edge equal square photographic portraits, no gutters, no text, no letters, no graphics. Every mask fully centered in its own quadrant with breathing room, same framing, eye-level chest-up masked singing competition performers in distinct dark tailored costumes on dim studio sets. Top left: ornate matte ivory and gold red fox masquerade mask with pointed ears, red rim lighting dark ruby backdrop. Top right: mysterious black and silver raven theatrical mask with beak and feathers, rich cobalt rim lighting dark midnight blue backdrop. Bottom left: elegant metallic lunar rabbit masquerade mask with tall ears and violet lighting behind it. Bottom right: bronze monarch butterfly mask with copper wings and teal rim light. Original high-end editorial studio photography, cinematic saturated lighting, incredibly detailed crafted masks, dramatic yet school-friendly, no gore. All four portraits distinct. This is a sprite sheet that will be cut into exactly four quadrants.
-
-</details>

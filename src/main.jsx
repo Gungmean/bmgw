@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, Check, CircleHelp, Clock3, Eye, EyeOff, ExternalLink, LockKeyhole, Maximize, MicVocal, Play, QrCode, RotateCcw, Square, X } from 'lucide-react';
+import { ArrowRight, Check, Clock3, Eye, EyeOff, ExternalLink, LockKeyhole, Maximize, MicVocal, Play, QrCode, RotateCcw, Square, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import './style.css';
 
@@ -110,10 +110,6 @@ function Status({ phase, connected = true }) {
   return <span className={`status ${connected ? phase : 'offline'}`}><i />{connected ? statusText[phase] : '연결 확인 중'}</span>;
 }
 
-function Portrait({ candidate, decorative = false }) {
-  return candidate ? <img src={candidate.image} alt={decorative ? '' : candidate.name} /> : <div className="empty-portrait"><CircleHelp /></div>;
-}
-
 function QR({ url, size = 150 }) {
   return <div className="qr"><QRCodeSVG value={url} size={size} marginSize={3} aria-label="관객 투표 QR 코드" /></div>;
 }
@@ -185,7 +181,6 @@ function Display() {
           const candidate = contestants[index];
           const winning = !reveal && scoreVisible && (phase === 'closed' || rehearsal) && shownScores?.[index] > shownScores?.[1 - index];
           return <article key={index} className={`stage-card side-${index}${winning ? ' winning' : ''}`}>
-            <div className="stage-portrait"><Portrait candidate={candidate} /></div>
             <div className="stage-score">
               <h2>{candidate?.name || '대결 대기'}</h2>
               <div className="score" aria-label={scoreVisible ? `${shownScores?.[index] ?? 0}표` : '득표수 비공개'}>
@@ -265,7 +260,6 @@ function Vote() {
           return <label key={index} className={`vote-option side-${index} ${selected ? 'selected' : ''}`}>
             <input type="radio" name="candidate" value={candidate?.id || ''} checked={selected}
               disabled={!candidate} onChange={() => setChoice(candidate?.id)} />
-            <div className="vote-image"><Portrait candidate={candidate} decorative /></div>
             <span className="vote-caption">{candidate?.name || '대결 대기'}<i aria-hidden="true">{selected && <Check size={14} />}</i></span>
           </label>;
         })}
@@ -357,7 +351,7 @@ function Admin() {
             <div className="panel-title"><h2>{name}</h2><Status phase={phase} /></div>
             <div className="metrics"><div><span>현재 집계</span><strong>{total}<small>표</small></strong></div><div><span>남은 시간</span><strong>{timerText(timeLeft)}</strong></div><div><span>강당 득표수</span><strong>{rehearsal ? '예시 공개' : visible ? '공개' : '숨김'}</strong></div></div>
             <div className="admin-candidates">{contestants.map((candidate, index) => <div className="admin-candidate" key={index}>
-              <div className="mini-portrait"><Portrait candidate={candidate} /></div><strong>{candidate?.name || '대결 대기'}</strong><span>{scores[index]}표</span>
+              <strong>{candidate?.name || '대결 대기'}</strong><span>{scores[index]}표</span>
             </div>)}</div>
             {finished && <p className="result-line">{winner ? `${game.active === 2 ? '우승' : '결승 진출'} · ${winner.name}` : total ? '동점이에요. 재투표할 수 있어요.' : '접수된 표가 없어요. 다시 투표를 열 수 있어요.'}</p>}
             {error && <p className="error" role="alert">{error}</p>}
