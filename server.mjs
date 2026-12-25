@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { applyCommand, commandConflict, closeRound, currentRound, freshState, roundSides, stageSnapshot } from './stage-domain.js';
+import { changeStage, retainedAttempts, closeRound, currentRound, freshState, roundSides, stageSnapshot } from './stage-domain.js';
 
 const port = Number(process.env.PORT || 5173);
 const adminCode = process.env.ADMIN_CODE || randomBytes(6).toString('hex');
@@ -85,16 +85,25 @@ function scheduleDeadline() {
 }
 
 function command(body) {
-  if (body.action === 'reset') {
-    clearTimeout(deadline);
-    db.exec('DELETE FROM votes');
-    state = freshState();
-    return null;
+  const next = structuredClone(state);
+  const error = changeStage(next, body, scoresFor(current()), Date.now());
+  if (error) return error;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    save.run(JSON.stringify(next));
+    if (['reset', 'restore', 'revote', 'next'].includes(body.action)) {
+      const ids = retainedAttempts(next);
+      db.prepare('DELETE FROM votes WHERE attempt NOT IN (' + ids.map(() => '?').join(',') + ')').run(...ids);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
-  const scores = ['close', 'visibility'].includes(body.action) ? scoresFor(current()) : null;
-  const error = applyCommand(state, body, scores, Date.now());
-  if (!error && ['start', 'close'].includes(body.action)) scheduleDeadline();
-  return error;
+  state = next;
+  scheduleDeadline();
+  broadcast();
+  return null;
 }
 
 const json = (res, status, data) => {
@@ -182,12 +191,8 @@ const server = createServer(async (req, res) => {
       if (req.method === 'POST') {
         const body = await readBody(req);
         expireVote();
-        const conflict = commandConflict(state, body);
-        if (conflict) return json(res, 409, { error: conflict });
         const error = command(body);
         if (error) return json(res, 409, { error });
-        state.revision = (state.revision ?? 0) + 1;
-        persist();
         return json(res, 200, snapshot(true));
       }
     }

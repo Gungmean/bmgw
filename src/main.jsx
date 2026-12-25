@@ -4,7 +4,7 @@ import { ArrowRight, Check, Clock3, Eye, EyeOff, ExternalLink, LockKeyhole, Maxi
 import { QRCodeSVG } from 'qrcode.react';
 import './style.css';
 
-const statusText = { ready: '투표 대기', open: '투표 진행 중', closed: '투표 마감' };
+const statusText = { ready: '투표 대기', open: '투표 진행 중', closed: '투표 마감', settling: '마감 · 최종 집계 중' };
 const route = location.pathname.replace(/\/+$/, '');
 
 async function timedFetch(url, options = {}, timeout = 7000) {
@@ -38,14 +38,24 @@ function useLive(view = 'vote') {
   useEffect(() => {
     if (import.meta.env.VITE_STAGE_TRANSPORT === 'poll') {
       const controller = new AbortController();
-      let timer;
+      let timer, lastAttempt, fastUntil = 0, pending = false;
       async function refresh() {
+        if (pending || controller.signal.aborted) return;
+        clearTimeout(timer);
+        if (view === 'vote' && document.hidden) return;
+        pending = true;
+        let delay = 1200 + Math.random() * 600;
         try {
           const { response, data } = await timedFetch(`/api/state?view=${view}`, { signal: controller.signal }, 5000);
           if (!response.ok) throw new Error('Stage unavailable');
           const age = Math.max(0, Number(response.headers.get('age')) || 0) * 1000;
           if (!controller.signal.aborted) {
             const received = performance.now();
+            if (lastAttempt !== data.attempt) fastUntil = received + 45000;
+            lastAttempt = data.attempt;
+            if (data.phase !== 'open' && received > fastUntil && data.fastUntil <= data.now) {
+              delay = (data.phase === 'closed' ? 12000 : 8000) + Math.random() * 2000;
+            }
             setGame(previous => previous?.timestamp > data.now ? previous :
               { ...data, timestamp: data.now, received, now: data.now + age });
             setConnected(true);
@@ -53,11 +63,19 @@ function useLive(view = 'vote') {
         } catch {
           if (!controller.signal.aborted) setConnected(false);
         } finally {
-          if (!controller.signal.aborted) timer = setTimeout(refresh, view === 'display' ? 350 : 1250 + Math.random() * 500);
+          pending = false;
+          if (!controller.signal.aborted) timer = setTimeout(refresh, view === 'display' ? 350 : delay);
         }
       }
+      document.addEventListener('visibilitychange', refresh);
+      window.addEventListener('online', refresh);
       refresh();
-      return () => { controller.abort(); clearTimeout(timer); };
+      return () => {
+        controller.abort();
+        clearTimeout(timer);
+        document.removeEventListener('visibilitychange', refresh);
+        window.removeEventListener('online', refresh);
+      };
     }
     const feed = new EventSource('/api/events');
     feed.onmessage = event => {
@@ -321,6 +339,20 @@ function Vote() {
   </main>;
 }
 
+const backupLabels = { reset: '초기화', revote: '재투표', next: '다음 대결', restore: '복원' };
+function exportResults(game) {
+  const rows = game.rounds.map((round, i) => {
+    const scores = i === game.active ? game.scores : round.scores;
+    return [round.name, statusText[round.phase], ...round.contestants.flatMap((c, j) => [c?.name, scores?.[j]]), round.winner?.name];
+  });
+  const csv = ['대결,상태,왼쪽,득표,오른쪽,득표,승자', ...rows.map(row => row.join(','))].join('\r\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
+  link.download = '투표결과-' + game.now + '.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
 function Admin() {
   const [game, setGame] = useState(null);
   const [locked, setLocked] = useState(false);
@@ -367,12 +399,13 @@ function Admin() {
   async function action(action, options = {}) {
     if (busy || !online) return;
     if (action === 'revote' && !confirm('현재 대결의 결과를 무효로 하고 다시 투표할까요? 이전 대결은 유지됩니다.')) return;
-    if (action === 'reset' && !confirm('모든 대결과 투표를 초기화할까요?')) return;
+    if (action === 'reset' && !confirm('현재 진행 상황을 자동 저장하고 전체 대결을 초기화할까요?')) return;
+    if (action === 'restore' && !confirm('선택한 시점으로 대진과 집계를 되돌릴까요? 강당에는 결과가 숨겨집니다.')) return;
     setBusy(true);
     setError('');
     try {
       update(await api('admin', { action, seconds: Number(seconds), attempt: game.attempt,
-        revision: game.revision, confirmed: action === 'revote',
+        revision: game.revision, confirmed: ['revote', 'restore'].includes(action),
         ...(action === 'rehearse' && { scores: example.map(Number) }), ...options }));
     }
     catch (error) { setError(error.message); }
@@ -396,12 +429,13 @@ function Admin() {
   const { phase, scores, contestants, visible, name, rounds, winner, voteUrl, rehearsal, revealSpeed } = game;
   const total = scores.reduce((sum, score) => sum + score, 0);
   const finished = phase === 'closed';
+  const counting = phase === 'settling';
   return <div className="admin-page">
     <header className="admin-header">
       <Brand /><nav><a href="/vote" target="_blank" rel="noreferrer">투표 화면 <ExternalLink size={15} /></a><a href="/display" target="_blank" rel="noreferrer">강당 화면 <ExternalLink size={15} /></a></nav>
     </header>
     <main className="admin-main" data-ui>
-      <div className="admin-title"><h1>대결 운영</h1><button className="muted-button" onClick={() => action('reset')} disabled={busy || phase === 'open' || !online}><RotateCcw size={15} /> 전체 초기화</button></div>
+      <div className="admin-title"><h1>대결 운영</h1><button className="muted-button" onClick={() => action('reset')} disabled={busy || phase === 'open' || counting || !online}><RotateCcw size={15} /> 전체 초기화</button></div>
       <div className="admin-grid">
         <div className="admin-stack">
           <section className="admin-panel control-panel">
@@ -412,13 +446,18 @@ function Admin() {
             </div>)}</div>
             {finished && <p className="result-line">{winner ? `${game.active === 2 ? '우승' : '결승 진출'} · ${winner.name}` : total ? '동점이에요. 재투표할 수 있어요.' : '접수된 표가 없어요. 다시 투표를 열 수 있어요.'}</p>}
             {error && <p className="error" role="alert">{error}</p>}
+            {phase === 'ready' && <p className="result-line">{game.fastUntil > game.now
+              ? (game.fastUntil - game.now > 44000 ? '관객 화면을 동기화하고 있어요. 잠시 기다려 주세요.' : '빠른 갱신 중 · 지금 투표를 시작하세요.')
+              : '오래 대기했다면 시작 16초 전에 관객 화면 동기화를 누르세요. 권장 투표 시간은 40초입니다.'}</p>}
             <div className="admin-actions">
               <label className="time-input">공개 연출 속도
-                <select value={revealSpeed ?? 1} disabled={busy} onChange={event => action('revealSpeed', { speed: Number(event.target.value) })}>
+                <select value={revealSpeed ?? 1} disabled={busy || counting} onChange={event => action('revealSpeed', { speed: Number(event.target.value) })}>
                   {[0.5, 0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}배</option>)}
                 </select>
               </label>
               {phase === 'ready' && <><label className="time-input">투표 시간 <input type="number" value={seconds} min="5" max="180" onChange={event => setSeconds(event.target.value)} /> 초</label><button className="primary" onClick={() => action('start')} disabled={busy}><Play size={16} /> 투표 시작</button></>}
+              {phase === 'ready' && <button disabled={busy || game.fastUntil > game.now} onClick={() => action('prepare')}>관객 화면 동기화</button>}
+              {phase === 'open' && game.duration <= 165 && <button onClick={() => action('extend')} disabled={busy}>15초 연장</button>}
               {phase === 'open' && <button className="primary" onClick={() => action('close')} disabled={busy}><Square size={15} /> 지금 마감</button>}
               {finished && !rehearsal && <button onClick={() => action('visibility')} disabled={busy}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}{visible ? '투표수 숨기기' : '투표수 공개'}</button>}
               {finished && !rehearsal && <button onClick={() => action('revote')} disabled={busy}><RotateCcw size={16} /> 재투표 준비</button>}
@@ -427,17 +466,17 @@ function Admin() {
           </section>
           <section className="admin-panel rehearsal">
             <h2>예시 투표수</h2>
-            <p>{phase === 'open' ? '투표 마감 후 예시를 공개할 수 있어요.' : '강당 화면에서 공개 연출을 미리 볼 수 있어요. 실제 집계에는 반영되지 않아요.'}</p>
+            <p>{phase === 'open' || counting ? '투표 마감 후 예시를 공개할 수 있어요.' : '강당 화면에서 공개 연출을 미리 볼 수 있어요. 실제 집계에는 반영되지 않아요.'}</p>
             <form onSubmit={event => { event.preventDefault(); action('rehearse'); }}>
               <div className="rehearsal-fields">
                 {contestants.map((candidate, index) => <label key={index}>
                   {candidate?.name || `후보 ${index + 1}`}
                   <input type="number" min="0" max="999" step="1" required value={example[index]}
-                    disabled={phase === 'open'} onChange={event => setExample(values => values.map((value, position) => position === index ? event.target.value : value))} />
+                    disabled={phase === 'open' || counting} onChange={event => setExample(values => values.map((value, position) => position === index ? event.target.value : value))} />
                 </label>)}
               </div>
               <div className="admin-actions">
-                <button type="submit" disabled={busy || phase === 'open'}><Eye size={17} /> 예시 투표수 공개</button>
+                <button type="submit" disabled={busy || phase === 'open' || counting}><Eye size={17} /> 예시 투표수 공개</button>
                 {rehearsal && <button type="button" onClick={() => action('endRehearsal')} disabled={busy}><Square size={15} /> 예시 종료</button>}
               </div>
             </form>
@@ -447,6 +486,18 @@ function Admin() {
             {rounds.map((round, index) => <div className={index === game.active ? 'current-match' : ''} key={round.name}>
               <strong>{round.name}</strong><span>{round.contestants.map(candidate => candidate?.name || '준결승 승자').join('  /  ')}</span><small>{round.winner ? `${round.winner.name} 승` : index === game.active ? statusText[phase] : '대기'}</small>
             </div>)}
+          </section>
+          <section className="admin-panel rehearsal">
+            <div className="panel-title"><h2>결과 저장 및 복원</h2>
+              <button disabled={!online || counting} onClick={() => exportResults(game)}>CSV 저장</button>
+            </div>
+            <p>초기화, 재투표, 다음 대결, 복원 직전의 기록을 최근 8개까지 보관합니다. 투표를 마감한 뒤 복원할 수 있어요.</p>
+            <div className="admin-actions">
+              {game.history?.map(item => <button key={item.id} disabled={!online || busy || phase === 'open' || counting}
+                onClick={() => action('restore', { id: item.id })}>
+                {new Date(item.at).toLocaleTimeString('ko-KR')} · {item.name} {item.scores?.join(' 대 ')} · {backupLabels[item.action]} 전 복원
+              </button>)}
+            </div>
           </section>
         </div>
         <aside className="admin-panel admin-qr"><h2>관객 투표 QR</h2><QR url={voteUrl} size={176} /><a href={voteUrl} target="_blank" rel="noreferrer">{voteUrl}<ExternalLink size={14} /></a></aside>

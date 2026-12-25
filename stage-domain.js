@@ -3,7 +3,7 @@ import { candidates, matches } from './candidates.js';
 
 export function freshState() {
   return {
-    active: 0, durations: [20, 20, 20], revealSpeed: 1,
+    active: 0, durations: [40, 40, 40], revealSpeed: 1,
     rounds: matches.map(match => ({
       attempt: randomUUID(), phase: 'ready', visible: false, winner: null, endsAt: null,
       contestants: match.sides || [null, null],
@@ -19,6 +19,7 @@ const roundContestants = (state, index) => roundSides(state, index).map(id => ca
 export function closeRound(state, scores) {
   const round = currentRound(state);
   const [left, right] = roundSides(state);
+  round.finalScores = scores;
   round.phase = 'closed';
   round.endsAt = null;
   round.winner = scores[0] === scores[1] ? null : scores[0] > scores[1] ? left : right;
@@ -33,15 +34,58 @@ export function commandConflict(state, body) {
   return null;
 }
 
+// Retain references to immutable closed ballots. A future match must never
+// reuse the attempt ID it had before a rollback.
+export function changeStage(state, body, scores, now) {
+  const conflict = commandConflict(state, body);
+  if (conflict) return conflict;
+  const { history = [], revision = 0, ...before } = structuredClone(state);
+  const checkpoint = ['reset', 'next', 'revote', 'restore'].includes(body.action);
+  if (body.action === 'restore') {
+    const saved = history.find(item => item.id === body.id);
+    if (!saved || !body.confirmed || currentRound(state).phase === 'open') return '복원할 기록과 투표 상태를 확인하세요.';
+    const restored = structuredClone(saved.data);
+    for (const round of restored.rounds) {
+      if (round.phase === 'ready') round.attempt = randomUUID();
+      Object.assign(round, { visible: false, rehearsal: null, reveal: null });
+    }
+    Object.assign(state, restored);
+  } else if (body.action === 'reset') {
+    Object.assign(state, freshState());
+  } else {
+    const error = applyCommand(state, body, scores, now);
+    if (error) return error;
+  }
+  if (checkpoint) {
+    state.history = [{ id: randomUUID(), at: now, action: body.action, data: before }, ...history].slice(0, 8);
+  }
+  state.revision = revision + 1;
+  return null;
+}
+
+export function retainedAttempts(state) {
+  return [state, ...(state.history || []).map(item => item.data)]
+    .flatMap(game => game.rounds.map(round => round.attempt));
+}
+
 export function applyCommand(state, body, scores, now) {
   const round = currentRound(state);
   switch (body.action) {
+    case 'prepare':
+      if (round.phase !== 'ready') break;
+      round.fastUntil = now + 60000;
+      return null;
     case 'start':
       if (round.phase !== 'ready' || !roundSides(state).every(Boolean)) break;
       if (!Number.isInteger(body.seconds) || body.seconds < 5 || body.seconds > 180) return '시간은 5~180초로 설정하세요.';
       state.durations[state.active] = body.seconds;
       round.contestants = roundSides(state);
       Object.assign(round, { phase: 'open', endsAt: now + body.seconds * 1000, rehearsal: null });
+      return null;
+    case 'extend':
+      if (round.phase !== 'open' || now >= round.endsAt || state.durations[state.active] > 165) break;
+      round.endsAt += 15000;
+      state.durations[state.active] += 15;
       return null;
     case 'close':
       if (round.phase !== 'open') break;
@@ -74,7 +118,7 @@ export function applyCommand(state, body, scores, now) {
       return null;
     case 'revote':
       if (round.phase !== 'closed' || round.rehearsal) break;
-      Object.assign(round, { attempt: randomUUID(), phase: 'ready', winner: null, endsAt: null, visible: false, rehearsal: null, reveal: null });
+      Object.assign(round, { attempt: randomUUID(), phase: 'ready', winner: null, finalScores: null, endsAt: null, visible: false, rehearsal: null, reveal: null });
       return null;
   }
   return '현재 대결에서는 이 작업을 진행할 수 없어요.';
@@ -83,7 +127,9 @@ export function applyCommand(state, body, scores, now) {
 export function stageSnapshot(state, { scores, voteTotal, voteSides, now, voteUrl, admin, showDisplay = true }) {
   const round = currentRound(state);
   return {
-    active: state.active, attempt: round.attempt, name: matches[state.active].name, phase: round.phase,
+    active: state.active, attempt: round.attempt, name: matches[state.active].name,
+    phase: round.phase === 'open' && now >= round.endsAt ? 'settling' : round.phase,
+    fastUntil: round.fastUntil ?? 0,
     visible: round.visible, endsAt: round.endsAt, duration: state.durations[state.active], now,
     contestants: roundContestants(state, state.active), scores: admin || round.visible && showDisplay ? scores : null,
     voteTotal, voteUrl,
@@ -91,10 +137,13 @@ export function stageSnapshot(state, { scores, voteTotal, voteSides, now, voteUr
     reveal: showDisplay && round.visible ? round.reveal || null : null,
     rehearsal: showDisplay ? round.rehearsal || null : null,
     ...(admin && {
+      history: (state.history || []).map(({ id, at, action, data }) => ({
+        id, at, action, name: matches[data.active].name, scores: currentRound(data).finalScores,
+      })),
       revision: state.revision ?? 0,
       revealSpeed: state.revealSpeed ?? 1,
       rounds: state.rounds.map((item, index) => ({
-        name: matches[index].name, phase: item.phase, contestants: roundContestants(state, index),
+        name: matches[index].name, phase: item.phase, scores: item.finalScores, contestants: roundContestants(state, index),
         winner: candidates[item.winner] || null,
       })),
       winner: candidates[round.winner] || null,

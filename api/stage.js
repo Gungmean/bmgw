@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import pg from 'pg';
 import { attachDatabasePool } from '@vercel/functions';
-import { applyCommand, commandConflict, closeRound, currentRound, freshState, roundSides, stageSnapshot } from '../stage-domain.js';
+import { changeStage, retainedAttempts, closeRound, currentRound, freshState, roundSides, stageSnapshot } from '../stage-domain.js';
 
 const pools = new Map();
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -56,7 +56,7 @@ const database = {
   },
 };
 
-async function ballotGateway(attempt, voter, candidate) {
+async function ballotGateway(attempt, voter, candidate, receivedAt = Date.now()) {
   const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_BALLOT_GATEWAY_KEY } = process.env;
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !SUPABASE_BALLOT_GATEWAY_KEY) {
     if (candidate === null) {
@@ -74,6 +74,7 @@ async function ballotGateway(attempt, voter, candidate) {
       apikey: SUPABASE_PUBLISHABLE_KEY,
       'content-type': 'application/json',
       'x-bmgw-ballot-key': SUPABASE_BALLOT_GATEWAY_KEY,
+      'x-bmgw-received-ms': String(receivedAt),
     },
     body: JSON.stringify({ expected_attempt: attempt, voter_id: voter, candidate_id: candidate }),
     signal: AbortSignal.timeout(10000),
@@ -148,7 +149,7 @@ function makeSnapshot(state, now, voteUrl, ballots, total, admin, showDisplay) {
   const leftScore = voteSides.reduce((count, side) => count + Number(side === 0), 0);
   const scores = [leftScore, ballots.length - leftScore];
   const round = currentRound(state);
-  if (round.phase === 'open' && now >= round.endsAt) closeRound(state, scores);
+  if (round.phase === 'open' && now >= (round.settleUntil ?? round.endsAt)) closeRound(state, scores);
   return stageSnapshot(state, { scores, voteTotal: total, voteSides, now, voteUrl, admin, showDisplay });
 }
 
@@ -181,7 +182,7 @@ async function transaction(operation) {
 
 async function adminState(voteUrl, body) {
   return transaction(async sql => {
-    let state = await readState(sql, true);
+    const state = await readState(sql, true);
     const active = currentRound(state);
     const [row] = (await sql.query(`select
       array(select candidate from bmgw.ballots where attempt = $1 order by sequence) as ballots,
@@ -189,24 +190,26 @@ async function adminState(voteUrl, body) {
     const now = row.now.getTime();
     const [left, right] = roundSides(state);
     const scores = [left, right].map(candidate => row.ballots.filter(ballot => ballot === candidate).length);
-    const expired = active.phase === 'open' && now >= active.endsAt;
+    const expired = active.phase === 'open' && now >= (active.settleUntil ?? active.endsAt);
     if (expired) closeRound(state, scores);
 
     if (body) {
-      const conflict = commandConflict(state, body);
-      if (conflict) return response(409, { error: conflict });
-      if (body.action === 'reset') {
-        await sql.query('delete from bmgw.ballots');
-        state = freshState();
-      } else {
-        const error = applyCommand(state, body, scores, now);
-        if (error) return response(409, { error });
+      if (active.phase === 'open' && now >= active.endsAt) return response(409, { error: '마감 직전 접수된 표를 집계하고 있어요.' });
+      const error = changeStage(state, body, scores, now);
+      if (error) return response(409, { error });
+      if (body.action === 'start' || body.action === 'extend') {
+        if (body.action === 'start') active.startedAt = now;
+        active.settleUntil = active.endsAt + 4000;
+      }
+      if (['reset', 'restore', 'revote', 'next'].includes(body.action)) {
+        await sql.query('delete from bmgw.ballots where not (attempt = any($1::uuid[]))', [retainedAttempts(state)]);
       }
     }
-    if (body) state.revision = (state.revision ?? 0) + 1;
     if (body || expired) await sql.query('update bmgw.event set state = $1 where id = 1', [state]);
 
-    const ballots = currentRound(state).attempt === active.attempt && body?.action !== 'revote' ? row.ballots : [];
+    const ballots = body?.action === 'restore'
+      ? (await sql.query('select candidate from bmgw.ballots where attempt = $1 order by sequence', [currentRound(state).attempt])).rows.map(b => b.candidate)
+      : currentRound(state).attempt === active.attempt && body?.action !== 'revote' ? row.ballots : [];
     return response(200, makeSnapshot(state, now, voteUrl, ballots, ballots.length, true, true));
   });
 }
