@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { applyCommand, closeRound, currentRound, freshState, roundSides, stageSnapshot } from './stage-domain.js';
+import { applyCommand, commandConflict, closeRound, currentRound, freshState, roundSides, stageSnapshot } from './stage-domain.js';
 
 const port = Number(process.env.PORT || 5173);
 const adminCode = process.env.ADMIN_CODE || randomBytes(6).toString('hex');
@@ -182,9 +182,11 @@ const server = createServer(async (req, res) => {
       if (req.method === 'POST') {
         const body = await readBody(req);
         expireVote();
-        if (body.attempt !== current().attempt) return json(res, 409, { error: '대결이 바뀌었어요. 화면을 다시 확인해 주세요.' });
+        const conflict = commandConflict(state, body);
+        if (conflict) return json(res, 409, { error: conflict });
         const error = command(body);
         if (error) return json(res, 409, { error });
+        state.revision = (state.revision ?? 0) + 1;
         persist();
         return json(res, 200, snapshot(true));
       }
@@ -200,6 +202,7 @@ const server = createServer(async (req, res) => {
 setInterval(() => {
   for (const client of clients) client.write(': keepalive\n\n');
 }, 15_000).unref();
+save.run(JSON.stringify(state));
 expireVote();
 scheduleDeadline();
 server.listen(port, '0.0.0.0', () => {

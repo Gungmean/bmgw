@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import pg from 'pg';
 import { attachDatabasePool } from '@vercel/functions';
-import { applyCommand, closeRound, currentRound, freshState, roundSides, stageSnapshot } from '../stage-domain.js';
+import { applyCommand, commandConflict, closeRound, currentRound, freshState, roundSides, stageSnapshot } from '../stage-domain.js';
 
 const pools = new Map();
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -56,9 +56,13 @@ const database = {
   },
 };
 
-async function castBallot(attempt, voter, candidate) {
+async function ballotGateway(attempt, voter, candidate) {
   const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_BALLOT_GATEWAY_KEY } = process.env;
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !SUPABASE_BALLOT_GATEWAY_KEY) {
+    if (candidate === null) {
+      const [row] = (await database.query('select candidate from bmgw.ballots where attempt = $1 and voter = $2', [attempt, voter])).rows;
+      return { status: 200, selection: row?.candidate ?? null };
+    }
     const [ballot] = (await database.query('select * from bmgw.cast_ballot($1, $2, $3)', [attempt, voter, candidate])).rows;
     return ballot;
   }
@@ -189,7 +193,8 @@ async function adminState(voteUrl, body) {
     if (expired) closeRound(state, scores);
 
     if (body) {
-      if (body.attempt !== active.attempt) return response(409, { error: errors[409] });
+      const conflict = commandConflict(state, body);
+      if (conflict) return response(409, { error: conflict });
       if (body.action === 'reset') {
         await sql.query('delete from bmgw.ballots');
         state = freshState();
@@ -198,6 +203,7 @@ async function adminState(voteUrl, body) {
         if (error) return response(409, { error });
       }
     }
+    if (body) state.revision = (state.revision ?? 0) + 1;
     if (body || expired) await sql.query('update bmgw.event set state = $1 where id = 1', [state]);
 
     const ballots = currentRound(state).attempt === active.attempt && body?.action !== 'revote' ? row.ballots : [];
@@ -222,18 +228,17 @@ async function handle(request) {
       const voter = existing && uuid.test(existing) ? existing : randomUUID();
       const requestedAttempt = url.searchParams.get('attempt');
       const attempt = uuid.test(requestedAttempt || '') ? requestedAttempt : currentRound(await readState(database)).attempt;
-      const [ballot] = voter === existing
-        ? (await database.query('select candidate from bmgw.ballots where attempt = $1 and voter = $2', [attempt, voter])).rows
-        : [];
+      const ballot = voter === existing ? await ballotGateway(attempt, voter, null) : null;
+      if (ballot && ballot.status !== 200) throw new Error('Receipt lookup failed');
       const headers = voter === existing ? {} : { 'Set-Cookie': cookie(request, 'stage_voter', voter) };
-      return response(200, { attempt, selection: ballot?.candidate || null }, headers);
+      return response(200, { attempt, selection: ballot?.selection || null }, headers);
     }
     if (request.method === 'POST' && operation === 'vote') {
       const voter = readCookie(request, 'stage_voter');
       if (!voter || !uuid.test(voter)) return response(400, { error: '브라우저에서 쿠키를 허용해 주세요.' });
       const { attempt, candidate } = await bodyOf(request);
       if (typeof attempt !== 'string' || !uuid.test(attempt) || typeof candidate !== 'string') return response(400, { error: errors[400] });
-      const result = await castBallot(attempt, voter, candidate);
+      const result = await ballotGateway(attempt, voter, candidate);
       return result.status === 200
         ? response(200, { attempt, selection: result.selection })
         : response(result.status === 410 ? 409 : result.status, { error: errors[result.status] });

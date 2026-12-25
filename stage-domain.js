@@ -24,6 +24,15 @@ export function closeRound(state, scores) {
   round.winner = scores[0] === scores[1] ? null : scores[0] > scores[1] ? left : right;
 }
 
+export function commandConflict(state, body) {
+  const round = currentRound(state);
+  if (body.attempt !== round.attempt || body.revision !== (state.revision ?? 0))
+    return '대결 상태가 바뀌었어요. 최신 화면을 확인하고 다시 시도하세요.';
+  if (body.action === 'reset' && round.phase === 'open') return '먼저 투표를 마감하세요.';
+  if (body.action === 'revote' && round.winner && body.confirmed !== true) return '재투표 여부를 확인하세요.';
+  return null;
+}
+
 export function applyCommand(state, body, scores, now) {
   const round = currentRound(state);
   switch (body.action) {
@@ -39,7 +48,7 @@ export function applyCommand(state, body, scores, now) {
       closeRound(state, scores);
       return null;
     case 'visibility':
-      if (round.phase === 'ready') break;
+      if (round.phase !== 'closed' || round.rehearsal) break;
       round.rehearsal = null;
       round.visible = !round.visible;
       round.reveal = round.visible ? { at: now, speed: state.revealSpeed ?? 1, scores } : null;
@@ -60,12 +69,12 @@ export function applyCommand(state, body, scores, now) {
       round.rehearsal = null;
       return null;
     case 'next':
-      if (!round.winner || !round.visible || state.active >= matches.length - 1) break;
+      if (round.rehearsal || !round.winner || !round.visible || state.active >= matches.length - 1) break;
       state.active++;
       return null;
     case 'revote':
-      if (round.phase !== 'closed' || round.winner) break;
-      Object.assign(round, { attempt: randomUUID(), phase: 'ready', visible: false, rehearsal: null, reveal: null });
+      if (round.phase !== 'closed' || round.rehearsal) break;
+      Object.assign(round, { attempt: randomUUID(), phase: 'ready', winner: null, endsAt: null, visible: false, rehearsal: null, reveal: null });
       return null;
   }
   return '현재 대결에서는 이 작업을 진행할 수 없어요.';
@@ -82,6 +91,7 @@ export function stageSnapshot(state, { scores, voteTotal, voteSides, now, voteUr
     reveal: showDisplay && round.visible ? round.reveal || null : null,
     rehearsal: showDisplay ? round.rehearsal || null : null,
     ...(admin && {
+      revision: state.revision ?? 0,
       revealSpeed: state.revealSpeed ?? 1,
       rounds: state.rounds.map((item, index) => ({
         name: matches[index].name, phase: item.phase, contestants: roundContestants(state, index),

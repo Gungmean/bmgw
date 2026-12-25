@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowRight, Check, Clock3, Eye, EyeOff, ExternalLink, LockKeyhole, Maximize, MicVocal, Play, QrCode, RotateCcw, Square, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -7,13 +7,27 @@ import './style.css';
 const statusText = { ready: '투표 대기', open: '투표 진행 중', closed: '투표 마감' };
 const route = location.pathname.replace(/\/+$/, '');
 
+async function timedFetch(url, options = {}, timeout = 7000) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, timeout);
+  options.signal?.addEventListener('abort', abort);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const data = await response.json();
+    return { response, data };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
+  }
+}
+
 async function api(path, body) {
-  const response = await fetch('/api/' + path, body === undefined ? {} : {
+  const { response, data } = await timedFetch('/api/' + path, body === undefined ? {} : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
-  const data = await response.json();
+  }, path === 'vote' ? 12000 : 7000);
   if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
   return data;
 }
@@ -27,12 +41,13 @@ function useLive(view = 'vote') {
       let timer;
       async function refresh() {
         try {
-          const response = await fetch(`/api/state?view=${view}`, { signal: controller.signal });
+          const { response, data } = await timedFetch(`/api/state?view=${view}`, { signal: controller.signal }, 5000);
           if (!response.ok) throw new Error('Stage unavailable');
-          const data = await response.json();
           const age = Math.max(0, Number(response.headers.get('age')) || 0) * 1000;
           if (!controller.signal.aborted) {
-            setGame({ ...data, received: performance.now(), now: data.now + age });
+            const received = performance.now();
+            setGame(previous => previous?.timestamp > data.now ? previous :
+              { ...data, timestamp: data.now, received, now: data.now + age });
             setConnected(true);
           }
         } catch {
@@ -152,6 +167,9 @@ function Display() {
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, []);
+  useEffect(() => {
+    if (finalCountdown || visible || rehearsal) setShowQR(false);
+  }, [finalCountdown, visible, rehearsal?.at]);
   async function fullscreen() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
@@ -226,16 +244,25 @@ function Vote() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const attempt = game?.attempt;
+  const submission = useRef(null);
   useEffect(() => {
-    if (!attempt) return;
-    let active = true;
+    submission.current = null;
+    setBusy(false);
     setChoice(null);
+    setReceipt(null);
     setError('');
+  }, [attempt]);
+  const lookup = () => api('voter?attempt=' + encodeURIComponent(attempt));
+  useEffect(() => {
+    if (!attempt || !connected) return;
+    let active = true;
     let retry;
-    const load = () => api(`voter?attempt=${encodeURIComponent(attempt)}`).then(data => {
-      if (active && data.attempt === attempt) setReceipt(data);
+    const load = () => lookup().then(data => {
+      if (!active) return;
+      if (data.attempt !== attempt) throw new Error('Round changed');
+      setReceipt(previous => previous?.attempt === attempt && previous.selection ? previous : data);
     }).catch(() => {
-      if (active) retry = setTimeout(load, 1000);
+      if (active) retry = setTimeout(load, 700 + Math.random() * 800);
     });
     load();
     return () => { active = false; clearTimeout(retry); };
@@ -246,11 +273,33 @@ function Vote() {
   async function submit(event) {
     event.preventDefault();
     if (!open || !ready || !choice || submitted || busy) return;
+    const token = submission.current = Symbol();
     setBusy(true);
     setError('');
-    try { setReceipt(await api('vote', { attempt, candidate: choice })); }
-    catch (error) { setError(error.message); }
-    finally { setBusy(false); }
+    try {
+      for (let i = 0; i < 2 && token === submission.current; i++) {
+        try {
+          const data = await api('vote', { attempt, candidate: choice });
+          if (token === submission.current) setReceipt(data);
+          return;
+        } catch (error) {
+          if (token !== submission.current) return;
+          if (error.status === 400 || error.status === 409) {
+            setError(error.message);
+            return;
+          }
+          const data = await lookup().catch(() => null);
+          if (token !== submission.current) return;
+          if (data?.attempt === attempt && data.selection) {
+            setReceipt(data);
+            return;
+          }
+          if (i === 1) setError('접수를 확인하지 못했어요. 연결 후 다시 제출해 주세요.');
+        }
+      }
+    } finally {
+      if (token === submission.current) setBusy(false);
+    }
   }
   return <main className="vote-page">
     <form className="vote-form" onSubmit={submit}>
@@ -265,9 +314,9 @@ function Vote() {
         })}
       </fieldset>
       <button className="vote-submit" type="submit" disabled={!open || !ready || !choice || !!submitted || busy}>
-        {submitted ? <><Check size={19} /> 제출 완료</> : busy ? '제출 중' : !connected ? '연결 확인 중' : open ? '제출' : game?.phase === 'closed' ? '투표 마감' : '투표 시작 대기'}
+        {submitted ? <><Check size={19} /> 제출 완료</> : busy ? '제출 중' : !connected || !ready ? '연결 확인 중' : open ? '제출' : game?.phase !== 'ready' ? '투표 마감' : '투표 시작 대기'}
       </button>
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && !submitted && <p className="error" role="alert">{error}</p>}
     </form>
   </main>;
 }
@@ -281,7 +330,12 @@ function Admin() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const timeLeft = useSeconds(game);
-  const update = data => setGame({ ...data, received: performance.now() });
+  const [online, setOnline] = useState(true);
+  const update = data => {
+    const received = performance.now();
+    setOnline(true);
+    setGame(previous => previous?.now > data.now ? previous : { ...data, received });
+  };
   useEffect(() => {
     let active = true;
     let timer;
@@ -290,6 +344,7 @@ function Admin() {
         const data = await api('admin');
         if (active) { update(data); setLocked(false); }
       } catch (error) {
+        if (active) setOnline(false);
         if (active && error.status === 401) { setLocked(true); setGame(null); }
       } finally {
         if (active) timer = setTimeout(refresh, 650);
@@ -310,12 +365,14 @@ function Admin() {
     finally { setBusy(false); }
   }
   async function action(action, options = {}) {
-    if (busy) return;
+    if (busy || !online) return;
+    if (action === 'revote' && !confirm('현재 대결의 결과를 무효로 하고 다시 투표할까요? 이전 대결은 유지됩니다.')) return;
     if (action === 'reset' && !confirm('모든 대결과 투표를 초기화할까요?')) return;
     setBusy(true);
     setError('');
     try {
       update(await api('admin', { action, seconds: Number(seconds), attempt: game.attempt,
+        revision: game.revision, confirmed: action === 'revote',
         ...(action === 'rehearse' && { scores: example.map(Number) }), ...options }));
     }
     catch (error) { setError(error.message); }
@@ -344,11 +401,11 @@ function Admin() {
       <Brand /><nav><a href="/vote" target="_blank" rel="noreferrer">투표 화면 <ExternalLink size={15} /></a><a href="/display" target="_blank" rel="noreferrer">강당 화면 <ExternalLink size={15} /></a></nav>
     </header>
     <main className="admin-main" data-ui>
-      <div className="admin-title"><h1>대결 운영</h1><button className="muted-button" onClick={() => action('reset')} disabled={busy}><RotateCcw size={15} /> 전체 초기화</button></div>
+      <div className="admin-title"><h1>대결 운영</h1><button className="muted-button" onClick={() => action('reset')} disabled={busy || phase === 'open' || !online}><RotateCcw size={15} /> 전체 초기화</button></div>
       <div className="admin-grid">
         <div className="admin-stack">
           <section className="admin-panel control-panel">
-            <div className="panel-title"><h2>{name}</h2><Status phase={phase} /></div>
+            <div className="panel-title"><h2>{name}</h2><Status phase={phase} connected={online} /></div>
             <div className="metrics"><div><span>현재 집계</span><strong>{total}<small>표</small></strong></div><div><span>남은 시간</span><strong>{timerText(timeLeft)}</strong></div><div><span>강당 득표수</span><strong>{rehearsal ? '예시 공개' : visible ? '공개' : '숨김'}</strong></div></div>
             <div className="admin-candidates">{contestants.map((candidate, index) => <div className="admin-candidate" key={index}>
               <strong>{candidate?.name || '대결 대기'}</strong><span>{scores[index]}표</span>
@@ -363,9 +420,9 @@ function Admin() {
               </label>
               {phase === 'ready' && <><label className="time-input">투표 시간 <input type="number" value={seconds} min="5" max="180" onChange={event => setSeconds(event.target.value)} /> 초</label><button className="primary" onClick={() => action('start')} disabled={busy}><Play size={16} /> 투표 시작</button></>}
               {phase === 'open' && <button className="primary" onClick={() => action('close')} disabled={busy}><Square size={15} /> 지금 마감</button>}
-              {phase !== 'ready' && <button onClick={() => action('visibility')} disabled={busy}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}{visible ? '투표수 숨기기' : '투표수 공개'}</button>}
-              {finished && !winner && <button onClick={() => action('revote')} disabled={busy}><RotateCcw size={16} /> 재투표 준비</button>}
-              {finished && winner && game.active < 2 && <button className="primary" onClick={() => action('next')} disabled={busy || !visible}>다음 대결 <ArrowRight size={17} /></button>}
+              {finished && !rehearsal && <button onClick={() => action('visibility')} disabled={busy}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}{visible ? '투표수 숨기기' : '투표수 공개'}</button>}
+              {finished && !rehearsal && <button onClick={() => action('revote')} disabled={busy}><RotateCcw size={16} /> 재투표 준비</button>}
+              {finished && !rehearsal && winner && game.active < 2 && <button className="primary" onClick={() => action('next')} disabled={busy || !visible}>다음 대결 <ArrowRight size={17} /></button>}
             </div>
           </section>
           <section className="admin-panel rehearsal">
