@@ -88,6 +88,12 @@ a { color: inherit; }
 .stage-score h2 { font-size: clamp(20px, 4vw, 58px); letter-spacing: -.025em; line-height: 1.15; overflow-wrap: anywhere; }
 .score { color: var(--side); font: 900 clamp(44px, 10vw, 148px)/.97 var(--stage-font); letter-spacing: -.055em; white-space: nowrap; margin-top: 14px; font-variant-numeric: tabular-nums; }
 .score small { font: 800 clamp(10px, 1.55vw, 20px)/1 var(--ui-font); margin-left: 6px; letter-spacing: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .score.holding { animation: score-pulse .75s ease-in-out 2; }
+  @keyframes score-pulse {
+    50% { text-shadow: 0 0 14px var(--side), 0 0 36px var(--side); }
+  }
+}
 .hidden-score { opacity: .64; letter-spacing: -.09em; }
 .versus { position: absolute; top: 48%; left: 50%; transform: translate(-50%, -50%); font: 950 clamp(27px, 4.6vw, 68px)/1 var(--stage-font); color: #f3edff; text-shadow: 0 0 18px #b69dea80, 0 5px 8px #05040e; letter-spacing: -.06em; }
 .vote-lights {

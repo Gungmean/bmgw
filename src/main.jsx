@@ -293,7 +293,7 @@ function Display() {
           return <article key={index} className={`stage-card side-${index}${winning ? ' winning' : ''}`}>
             <div className="stage-score">
               <h2>{candidate?.name || '대결 대기'}</h2>
-              <div className="score" aria-label={scoreVisible ? `${shownScores?.[index] ?? 0}표` : '득표수 비공개'}>
+              <div className={reveal?.holding ? 'score holding' : 'score'} aria-label={scoreVisible ? `${shownScores?.[index] ?? 0}표` : '득표수 비공개'}>
                 {scoreVisible ? <>{shownScores?.[index] ?? 0}<small>표</small></> : <span className="hidden-score">‒‒</span>}
               </div>
             </div>
