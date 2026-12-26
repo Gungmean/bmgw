@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, Check, Clock3, Eye, EyeOff, ExternalLink, LockKeyhole, Maximize, MicVocal, Play, QrCode, RotateCcw, Square, X } from 'lucide-react';
+import { ArrowRight, Check, Clock3, Eye, EyeOff, ExternalLink, LockKeyhole, Maximize, MicVocal, Play, QrCode, RotateCcw, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { AUDIO_DELAY_MS, RESULT_MS, revealFrame } from './reveal.js';
 import './style.css';
 
 const statusText = { ready: '투표 대기', open: '투표 진행 중', closed: '투표 마감', settling: '마감 · 최종 집계 중' };
@@ -100,37 +101,95 @@ function useSeconds(game) {
   return Math.max(0, Math.ceil((game.endsAt - game.now - Math.max(0, clock - game.received)) / 1000));
 }
 
-const revealTiming = { title: 1150, together: 1850, pause: 500, lead: 1400 };
-
 function useReveal(game, reveal) {
   const [clock, setClock] = useState(0);
-  const start = reveal && game.received + reveal.at - game.now;
-  const speed = reveal?.speed ?? 1;
-  const tied = reveal && reveal.scores[0] === reveal.scores[1];
-  const countStart = revealTiming.title + revealTiming.together + (tied ? 0 : revealTiming.pause);
-  const end = countStart + (tied ? 0 : revealTiming.lead);
+  // One fixed timeline per reveal. Repeated polls must not restart the soundtrack.
+  const start = useMemo(() => {
+    if (!reveal) return null;
+    const age = game.now - reveal.at;
+    // Give a fresh cue ten full seconds on screen. Rejoin older reveals in progress.
+    return age < 1000 ? game.received : game.received - age;
+  }, [reveal?.at]);
   useEffect(() => {
-    if (start == null || (performance.now() - start) * speed >= end) return;
+    if (start == null || performance.now() >= start + RESULT_MS) return;
     let frame;
-    function tick(now) {
+    function tick() {
+      const now = performance.now();
       setClock(now);
-      if ((now - start) * speed < end) frame = requestAnimationFrame(tick);
+      if (now < start + RESULT_MS) frame = requestAnimationFrame(tick);
     }
-    frame = requestAnimationFrame(tick);
+    tick();
     return () => cancelAnimationFrame(frame);
-  }, [start, end, speed]);
+  }, [start]);
 
-  if (!reveal) return null;
-  const elapsed = (Math.max(clock, game.received) - start) * speed;
-  if (elapsed >= end) return null;
-  const lower = Math.min(...reveal.scores);
-  const progress = (delay, duration) => Math.min(1, Math.max(0, (elapsed - delay) / duration));
-  const shared = Math.floor(lower * progress(revealTiming.title, revealTiming.together));
-  const lead = progress(countStart, revealTiming.lead);
-  return {
-    title: elapsed < revealTiming.title,
-    scores: reveal.scores.map(score => shared + Math.floor((score - lower) * lead)),
-  };
+  const sound = useRevealSound(start);
+  const frame = reveal && revealFrame(reveal, Math.max(clock, performance.now()) - start);
+  return { frame, sound };
+}
+
+function useRevealSound(start) {
+  const context = useRef(null);
+  const [running, setRunning] = useState(false);
+  const [buffer, setBuffer] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [muted, setMuted] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let audio;
+    try {
+      audio = new AudioContext({ sampleRate: 48000 });
+    } catch {
+      setFailed(true);
+      return;
+    }
+    context.current = audio;
+    audio.onstatechange = () => setRunning(audio.state === 'running');
+    audio.onstatechange();
+    fetch('/4984.m4a', { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw Error('Audio unavailable');
+        return response.arrayBuffer();
+      })
+      .then(data => audio.decodeAudioData(data))
+      .then(data => { if (!controller.signal.aborted) setBuffer(data); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      audio.onstatechange = null;
+      context.current = null;
+      audio.close();
+    };
+  }, []);
+
+  const enabled = running && !muted && !failed;
+  function unlock() {
+    if (!muted && !running) context.current?.resume().catch(() => setFailed(true));
+  }
+  function toggle() {
+    setMuted(enabled);
+    if (!enabled) context.current?.resume().catch(() => setFailed(true));
+  }
+  useEffect(() => {
+    if (!enabled || !buffer || start == null) return;
+    const audio = context.current;
+    const now = performance.now();
+    if (now >= start + RESULT_MS) return;
+    const output = audio.getOutputTimestamp?.();
+    const delay = (start + AUDIO_DELAY_MS - now) / 1000;
+    const target = output?.contextTime > 0 && Math.abs(now - output.performanceTime) < 200
+      ? output.contextTime + (start + AUDIO_DELAY_MS - output.performanceTime) / 1000
+      : audio.currentTime + delay - (audio.outputLatency || 0);
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    const when = Math.max(audio.currentTime, target);
+    source.start(when, when - target);
+    return () => {
+      source.stop();
+      source.disconnect();
+    };
+  }, [enabled, buffer, start]);
+  return { enabled, unlock, toggle, failed, ready: !!buffer };
 }
 
 const timerText = seconds => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -176,7 +235,7 @@ function Display() {
   const [fullError, setFullError] = useState('');
   const seconds = useSeconds(game);
   const { contestants = [], scores, phase, visible, name, voteUrl, rehearsal } = game || {};
-  const reveal = useReveal(game, rehearsal || game?.reveal);
+  const { frame: reveal, sound } = useReveal(game, rehearsal || game?.reveal);
   const scoreVisible = visible || !!rehearsal;
   const shownScores = reveal?.scores || rehearsal?.scores || scores;
   const finalCountdown = phase === 'open' && seconds > 0 && seconds <= 5;
@@ -189,6 +248,7 @@ function Display() {
     if (finalCountdown || visible || rehearsal) setShowQR(false);
   }, [finalCountdown, visible, rehearsal?.at]);
   async function fullscreen() {
+    sound.unlock();
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await document.documentElement.requestFullscreen();
@@ -197,12 +257,16 @@ function Display() {
       setFullError('이 브라우저에서는 전체 화면을 열 수 없어요.');
     }
   }
-  return <div className="display">
+  return <div className={scoreVisible && !reveal ? "display result-shown" : "display"}>
     <VoteLights key={game?.attempt} total={game?.voteTotal ?? 0} choices={game?.voteSides}
       shownScores={scoreVisible ? shownScores : null} rehearsal={rehearsal} />
     <header className="stage-header">
       <div className="stage-tools">
-        <button onClick={() => setShowQR(true)} disabled={!game}><QrCode size={18} /> <span>투표 QR</span></button>
+        <button onClick={sound.toggle} disabled={sound.failed} aria-label="공개 음악" aria-pressed={sound.enabled}>
+          {sound.enabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
+          <span>{sound.failed ? "음원 오류" : !sound.enabled ? "소리 켜기" : sound.ready ? "소리 켜짐" : "음원 준비 중"}</span>
+        </button>
+        <button onClick={() => { sound.unlock(); setShowQR(true); }} disabled={!game}><QrCode size={18} /> <span>투표 QR</span></button>
         <button onClick={fullscreen} aria-label="전체 화면 전환"><Maximize size={18} /></button>
       </div>
     </header>
@@ -449,8 +513,9 @@ function Admin() {
             {phase === 'ready' && <p className="result-line">{game.fastUntil > game.now
               ? (game.fastUntil - game.now > 44000 ? '관객 화면을 동기화하고 있어요. 잠시 기다려 주세요.' : '빠른 갱신 중 · 지금 투표를 시작하세요.')
               : '오래 대기했다면 시작 16초 전에 관객 화면 동기화를 누르세요. 권장 투표 시간은 40초입니다.'}</p>}
+            <p className="result-line">공개 10초에 최종 득표수가 나옵니다. 강당 화면에서 소리를 켜 주세요.</p>
             <div className="admin-actions">
-              <label className="time-input">공개 연출 속도
+              <label className="time-input">막판 집계 속도
                 <select value={revealSpeed ?? 1} disabled={busy || counting} onChange={event => action('revealSpeed', { speed: Number(event.target.value) })}>
                   {[0.5, 0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}배</option>)}
                 </select>

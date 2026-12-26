@@ -115,6 +115,7 @@ a { color: inherit; }
   transition: background-color .24s ease-out;
   animation: vote-light-in .22s var(--light-delay) both;
 }
+.result-shown .vote-light.lit { transition: none; }
 .vote-light.red { background: var(--light-red); box-shadow: 0 0 13px #ff536080; }
 .vote-light.blue { background: var(--light-blue); box-shadow: 0 0 13px #5e9dff80; }
 .vote-lights.dense { row-gap: 1px; }
