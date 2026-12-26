@@ -1,8 +1,8 @@
 export const candidates = {
-  fox: { id: 'fox', name: '붉은 여우' },
-  raven: { id: 'raven', name: '검은 까마귀' },
-  rabbit: { id: 'rabbit', name: '달빛 토끼' },
-  butterfly: { id: 'butterfly', name: '황금 나비' },
+  fox: { id: 'fox', name: '참가자 1' },
+  raven: { id: 'raven', name: '참가자 2' },
+  rabbit: { id: 'rabbit', name: '참가자 3' },
+  butterfly: { id: 'butterfly', name: '참가자 4' },
 };
 
 export const matches = [
