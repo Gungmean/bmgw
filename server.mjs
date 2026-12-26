@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
@@ -7,7 +7,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { changeStage, retainedAttempts, closeRound, currentRound, freshState, roundSides, stageSnapshot } from './stage-domain.js';
 
 const port = Number(process.env.PORT || 5173);
-const adminCode = process.env.ADMIN_CODE || randomBytes(6).toString('hex');
+const adminCode = process.env.ADMIN_LOGIN_CODE || process.env.ADMIN_CODE ||
+  (existsSync('.data/vercel-admin-code.txt') && readFileSync('.data/vercel-admin-code.txt', 'utf8').trim()) ||
+  randomBytes(6).toString('hex');
 const adminSession = randomBytes(32).toString('hex');
 const lanIp = Object.values(networkInterfaces()).flat().find(ip => ip.family === 'IPv4' && !ip.internal && !ip.address.startsWith('169.254.'))?.address;
 const lanUrl = lanIp && `http://${lanIp}:${port}`;

@@ -248,7 +248,8 @@ async function handle(request) {
     }
     if (request.method === 'POST' && operation === 'login') {
       const { code } = await bodyOf(request);
-      if (typeof code !== 'string' || !same(code, process.env.ADMIN_CODE)) return response(401, { error: '관리자 코드가 일치하지 않아요.' });
+      const loginCode = process.env.ADMIN_LOGIN_CODE || process.env.ADMIN_CODE;
+      if (typeof code !== 'string' || !same(code, loginCode)) return response(401, { error: '관리자 코드가 일치하지 않아요.' });
       const result = await adminState(voteUrl);
       result.headers.set('Set-Cookie', cookie(request, 'stage_admin', String(Date.now() + day)));
       return result;

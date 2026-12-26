@@ -15,7 +15,8 @@
 | `SUPABASE_URL` | Supabase 프로젝트의 HTTPS API 주소 |
 | `SUPABASE_PUBLISHABLE_KEY` | Supabase 프로젝트의 publishable 키 |
 | `SUPABASE_BALLOT_GATEWAY_KEY` | 투표 서버 전용 64자 랜덤 16진수 키. Supabase의 `bmgw.ballot_gateway_auth`에는 키의 SHA-256 해시만 등록합니다. |
-| `ADMIN_CODE` | 16자 이상의 새 랜덤 운영 코드 |
+| `ADMIN_CODE` | 쿠키 서명용 16자 이상의 랜덤 비밀키 |
+| `ADMIN_LOGIN_CODE` | 관리자 로그인 코드. 비워 두면 ADMIN_CODE를 사용합니다. |
 | `PUBLIC_ORIGIN` | 배포받은 공개 HTTPS 주소. 예를 들어 `https://bmgw.example.com` |
 
 같은 공개 주소에서 `/display`, `/admin`, `/vote`를 엽니다. 투표 QR은 `PUBLIC_ORIGIN`의 `/vote`를 가리킵니다. 데이터베이스 연결 정보와 관리자 코드는 Vercel 서버 변수로만 사용합니다.
