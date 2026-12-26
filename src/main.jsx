@@ -39,7 +39,11 @@ function useLive(view = 'vote') {
   useEffect(() => {
     if (import.meta.env.VITE_STAGE_TRANSPORT === 'poll') {
       const controller = new AbortController();
-      let timer, lastAttempt, fastUntil = 0, pending = false;
+      let timer, pending = false, refreshAgain = false;
+      function wake() {
+        if (pending) refreshAgain = true;
+        else refresh();
+      }
       async function refresh() {
         if (pending || controller.signal.aborted) return;
         clearTimeout(timer);
@@ -47,35 +51,41 @@ function useLive(view = 'vote') {
         pending = true;
         let delay = 1200 + Math.random() * 600;
         try {
-          const { response, data } = await timedFetch(`/api/state?view=${view}`, { signal: controller.signal }, 5000);
+          const { response, data } = await timedFetch(`/api/state?view=${view}`, {
+            signal: controller.signal, cache: 'no-store',
+          }, 5000);
           if (!response.ok) throw new Error('Stage unavailable');
           const age = Math.max(0, Number(response.headers.get('age')) || 0) * 1000;
           if (!controller.signal.aborted) {
             const received = performance.now();
-            if (lastAttempt !== data.attempt) fastUntil = received + 45000;
-            lastAttempt = data.attempt;
-            if (data.phase !== 'open' && received > fastUntil && data.fastUntil <= data.now) {
-              delay = (data.phase === 'closed' ? 12000 : 8000) + Math.random() * 2000;
+            if (data.phase !== 'open' && data.fastUntil <= data.now) {
+              delay = 2200 + Math.random() * 600;
             }
-            setGame(previous => previous?.timestamp > data.now ? previous :
-              { ...data, timestamp: data.now, received, now: data.now + age });
+            setGame({ ...data, received, now: data.now + age });
             setConnected(true);
           }
         } catch {
           if (!controller.signal.aborted) setConnected(false);
         } finally {
           pending = false;
-          if (!controller.signal.aborted) timer = setTimeout(refresh, view === 'display' ? 350 : delay);
+          if (!controller.signal.aborted) {
+            timer = setTimeout(refresh, refreshAgain ? 0 : view === 'display' ? 350 : delay);
+            refreshAgain = false;
+          }
         }
       }
-      document.addEventListener('visibilitychange', refresh);
-      window.addEventListener('online', refresh);
+      document.addEventListener('visibilitychange', wake);
+      window.addEventListener('online', wake);
+      window.addEventListener('pageshow', wake);
+      window.addEventListener('focus', wake);
       refresh();
       return () => {
         controller.abort();
         clearTimeout(timer);
-        document.removeEventListener('visibilitychange', refresh);
-        window.removeEventListener('online', refresh);
+        document.removeEventListener('visibilitychange', wake);
+        window.removeEventListener('online', wake);
+        window.removeEventListener('pageshow', wake);
+        window.removeEventListener('focus', wake);
       };
     }
     const feed = new EventSource('/api/events');
@@ -512,7 +522,7 @@ function Admin() {
             {error && <p className="error" role="alert">{error}</p>}
             {phase === 'ready' && <p className="result-line">{game.fastUntil > game.now
               ? (game.fastUntil - game.now > 44000 ? '관객 화면을 동기화하고 있어요. 잠시 기다려 주세요.' : '빠른 갱신 중 · 지금 투표를 시작하세요.')
-              : '오래 대기했다면 시작 16초 전에 관객 화면 동기화를 누르세요. 권장 투표 시간은 40초입니다.'}</p>}
+              : '관객 화면은 자동으로 갱신됩니다. 더 빠른 전환을 원하면 동기화를 누르세요. 권장 투표 시간은 40초입니다.'}</p>}
             <p className="result-line">공개 10초에 최종 득표수가 나옵니다. 강당 화면에서 소리를 켜 주세요.</p>
             <div className="admin-actions">
               <label className="time-input">막판 집계 속도
