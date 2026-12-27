@@ -95,7 +95,11 @@ export function applyCommand(state, body, scores, now) {
       if (round.phase !== 'closed' || round.rehearsal) break;
       round.rehearsal = null;
       round.visible = !round.visible;
-      round.reveal = round.visible ? { at: now, speed: state.revealSpeed ?? 1, scores } : null;
+      round.reveal = round.visible ? { at: now, speed: state.revealSpeed ?? 1, audioOffset: state.audioOffset ?? 0, scores } : null;
+      return null;
+    case 'audioOffset':
+      if (!Number.isInteger(body.ms) || Math.abs(body.ms) > 500 || body.ms % 50 !== 0) return '소리 보정값을 확인하세요.';
+      state.audioOffset = body.ms;
       return null;
     case 'revealSpeed':
       if (!Number.isFinite(body.speed) || body.speed < 0.5 || body.speed > 2) return '공개 연출 속도는 0.5~2배로 설정하세요.';
@@ -107,7 +111,7 @@ export function applyCommand(state, body, scores, now) {
           !body.scores.every(score => Number.isInteger(score) && score >= 0 && score <= 999)) {
         return '예시 투표수는 후보별로 0~999표를 입력하세요.';
       }
-      round.rehearsal = { at: now, speed: state.revealSpeed ?? 1, scores: body.scores };
+      round.rehearsal = { at: now, speed: state.revealSpeed ?? 1, audioOffset: state.audioOffset ?? 0, scores: body.scores };
       return null;
     case 'endRehearsal':
       round.rehearsal = null;
@@ -142,6 +146,7 @@ export function stageSnapshot(state, { scores, voteTotal, voteSides, now, voteUr
       })),
       revision: state.revision ?? 0,
       revealSpeed: state.revealSpeed ?? 1,
+      audioOffset: state.audioOffset ?? 0,
       rounds: state.rounds.map((item, index) => ({
         name: matches[index].name, phase: item.phase, scores: item.finalScores, contestants: roundContestants(state, index),
         winner: candidates[item.winner] || null,

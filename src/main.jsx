@@ -111,8 +111,16 @@ function useSeconds(game) {
   return Math.max(0, Math.ceil((game.endsAt - game.now - Math.max(0, clock - game.received)) / 1000));
 }
 
+function outputTime(audio, now) {
+  const output = audio.getOutputTimestamp?.();
+  if (output?.contextTime > 0 && Math.abs(now - output.performanceTime) < 200) {
+    return output.contextTime + (now - output.performanceTime) / 1000;
+  }
+  return audio.currentTime - (audio.outputLatency || 0);
+}
+
 function useReveal(game, reveal) {
-  const [clock, setClock] = useState(0);
+  const [clock, setClock] = useState(null);
   // One fixed timeline per reveal. Repeated polls must not restart the soundtrack.
   const start = useMemo(() => {
     if (!reveal) return null;
@@ -120,25 +128,46 @@ function useReveal(game, reveal) {
     // Give a fresh cue ten full seconds on screen. Rejoin older reveals in progress.
     return age < 1000 ? game.received : game.received - age;
   }, [reveal?.at]);
+  const offset = reveal?.audioOffset ?? 0;
+  const sound = useRevealSound(start, offset);
+  const playback = sound.playback;
   useEffect(() => {
     if (start == null || performance.now() >= start + RESULT_MS) return;
     let frame;
+    let elapsed = 0;
+    let lastProgress = performance.now();
+    let lastAudioTime = -1;
     function tick() {
       const now = performance.now();
-      setClock(now);
-      if (now < start + RESULT_MS) frame = requestAnimationFrame(tick);
+      const track = playback.current;
+      let position = now - start;
+      if (track && track.audio.state === 'running') {
+        const audio = track.audio;
+        if (audio.currentTime !== lastAudioTime) {
+          lastProgress = now;
+          lastAudioTime = audio.currentTime;
+        }
+        // Fall back only if the audio clock stops advancing.
+        if (now - lastProgress < 1000) {
+          position = (outputTime(audio, now) - track.target) * 1000 + AUDIO_DELAY_MS + offset;
+        }
+      }
+      elapsed = Math.max(elapsed, position);
+      setClock({ start, elapsed });
+      if (elapsed < RESULT_MS) frame = requestAnimationFrame(tick);
     }
     tick();
     return () => cancelAnimationFrame(frame);
-  }, [start]);
+  }, [start, playback, offset]);
 
-  const sound = useRevealSound(start);
-  const frame = reveal && revealFrame(reveal, Math.max(clock, performance.now()) - start);
+  const elapsed = clock?.start === start ? clock.elapsed : performance.now() - start;
+  const frame = reveal && revealFrame(reveal, elapsed);
   return { frame, sound };
 }
 
-function useRevealSound(start) {
+function useRevealSound(start, offset) {
   const context = useRef(null);
+  const playback = useRef(null);
   const [running, setRunning] = useState(false);
   const [buffer, setBuffer] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -184,22 +213,20 @@ function useRevealSound(start) {
     const audio = context.current;
     const now = performance.now();
     if (now >= start + RESULT_MS) return;
-    const output = audio.getOutputTimestamp?.();
-    const delay = (start + AUDIO_DELAY_MS - now) / 1000;
-    const target = output?.contextTime > 0 && Math.abs(now - output.performanceTime) < 200
-      ? output.contextTime + (start + AUDIO_DELAY_MS - output.performanceTime) / 1000
-      : audio.currentTime + delay - (audio.outputLatency || 0);
+    const target = outputTime(audio, now) + (start + AUDIO_DELAY_MS + offset - now) / 1000;
     const source = audio.createBufferSource();
     source.buffer = buffer;
     source.connect(audio.destination);
     const when = Math.max(audio.currentTime, target);
     source.start(when, when - target);
+    playback.current = { audio, target };
     return () => {
+      playback.current = null;
       source.stop();
       source.disconnect();
     };
-  }, [enabled, buffer, start]);
-  return { enabled, unlock, toggle, failed, ready: !!buffer };
+  }, [enabled, buffer, start, offset]);
+  return { enabled, unlock, toggle, failed, playback, ready: !!buffer };
 }
 
 const timerText = seconds => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -523,8 +550,14 @@ function Admin() {
             {phase === 'ready' && <p className="result-line">{game.fastUntil > game.now
               ? (game.fastUntil - game.now > 44000 ? '관객 화면을 동기화하고 있어요. 잠시 기다려 주세요.' : '빠른 갱신 중 · 지금 투표를 시작하세요.')
               : '관객 화면은 자동으로 갱신됩니다. 더 빠른 전환을 원하면 동기화를 누르세요. 권장 투표 시간은 40초입니다.'}</p>}
-            <p className="result-line">공개 10초에 최종 득표수가 나옵니다. 강당 화면에서 소리를 켜 주세요.</p>
+            <p className="result-line">강당에서 소리가 늦게 들리면 앞당기세요. 다음 예시와 실제 공개부터 적용됩니다.</p>
             <div className="admin-actions">
+              <label className="time-input">소리 타이밍
+                <select value={game.audioOffset ?? 0} disabled={busy || counting} onChange={event => action('audioOffset', { ms: Number(event.target.value) })}>
+                  {Array.from({ length: 21 }, (_, i) => (i - 10) * 50).map(ms =>
+                    <option key={ms} value={ms}>{ms === 0 ? '기본 (0초)' : `${(Math.abs(ms) / 1000).toFixed(2)}초 ${ms < 0 ? '앞당김' : '늦춤'}`}</option>)}
+                </select>
+              </label>
               <label className="time-input">막판 집계 속도
                 <select value={revealSpeed ?? 1} disabled={busy || counting} onChange={event => action('revealSpeed', { speed: Number(event.target.value) })}>
                   {[0.5, 0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}배</option>)}
