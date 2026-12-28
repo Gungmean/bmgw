@@ -294,7 +294,7 @@ function Display() {
       setFullError('이 브라우저에서는 전체 화면을 열 수 없어요.');
     }
   }
-  return <div className={scoreVisible && !reveal ? "display result-shown" : "display"}>
+  return <div className={scoreVisible && !reveal ? "display result-shown" : "display"} data-ratio={game?.displayRatio}>
     <VoteLights key={game?.attempt} total={game?.voteTotal ?? 0} choices={game?.voteSides}
       shownScores={scoreVisible ? shownScores : null} rehearsal={rehearsal} />
     <header className="stage-header">
@@ -552,6 +552,13 @@ function Admin() {
               : '관객 화면은 자동으로 갱신됩니다. 더 빠른 전환을 원하면 동기화를 누르세요. 권장 투표 시간은 40초입니다.'}</p>}
             <p className="result-line">강당에서 소리가 늦게 들리면 앞당기세요. 다음 예시와 실제 공개부터 적용됩니다.</p>
             <div className="admin-actions">
+              <label className="time-input">강당 화면 비율
+                <select value={game.displayRatio ?? 'auto'} disabled={busy || counting || !online}
+                  onChange={event => action('displayRatio', { ratio: event.target.value })}>
+                  <option value="auto">화면에 맞춤</option>
+                  <option value="4:3">4:3</option>
+                </select>
+              </label>
               <label className="time-input">소리 타이밍
                 <select value={game.audioOffset ?? 0} disabled={busy || counting} onChange={event => action('audioOffset', { ms: Number(event.target.value) })}>
                   {Array.from({ length: 21 }, (_, i) => (i - 10) * 50).map(ms =>

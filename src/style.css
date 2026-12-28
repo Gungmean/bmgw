@@ -294,3 +294,41 @@ a { color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* Keep fixed overlays, lights and controls inside the projected image. */
+.display[data-ratio="4:3"] {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(100vw, 133.333333dvh);
+  height: min(75vw, 100dvh);
+  min-height: 0;
+  container-type: size;
+  transform: translateZ(0);
+  box-shadow: 0 0 0 100vmax black;
+}
+.display[data-ratio="4:3"] {
+  .stage-header { height: 9cqh; padding: 0 3cqw; }
+  .stage-tools button { min-height: 6cqh; min-width: 6cqh; font-size: 1.5cqw; }
+  .stage { width: 92cqw; padding: 4cqh 0 0; }
+  .stage-heading { margin-bottom: 4cqh; line-height: 1; font-size: 1.6cqw; }
+  .stage-index { font-size: inherit; }
+  .stage-heading h1 { font-size: 6cqw; margin-top: 1cqh; }
+  .duel { gap: 8cqw; }
+  .stage-card { min-height: 43cqh; }
+  .stage-score { padding: 2cqh 0; }
+  .stage-score h2 { font-size: 4cqw; }
+  .score { font-size: 10cqw; margin-top: 2cqh; }
+  .score small { font-size: 1.6cqw; }
+  .versus { font-size: 4.5cqw; }
+  .stage-footer { padding-top: 3cqh; gap: 1cqh; }
+  .stage-footer .status { font-size: 1.6cqw; }
+  .stage-timer strong { font-size: 5cqw; }
+  .stage-progress { width: 24cqw; }
+  .countdown-face { width: 65cqh; }
+  .countdown-face strong { font-size: 39cqh; }
+  .score-announcement strong { font-size: 12cqw; }
+  .qr-dialog h2, .qr-dialog a { display: none; }
+  .qr-dialog .qr { width: 100cqh; margin: 0; }
+  .dialog-close { width: min(44px, 10cqh); height: min(44px, 10cqh); right: 2cqh; }
+}

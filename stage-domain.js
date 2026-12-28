@@ -97,6 +97,10 @@ export function applyCommand(state, body, scores, now) {
       round.visible = !round.visible;
       round.reveal = round.visible ? { at: now, speed: state.revealSpeed ?? 1, audioOffset: state.audioOffset ?? 0, scores } : null;
       return null;
+    case 'displayRatio':
+      if (!['auto', '4:3'].includes(body.ratio)) return '강당 화면 비율을 확인하세요.';
+      state.displayRatio = body.ratio;
+      return null;
     case 'audioOffset':
       if (!Number.isInteger(body.ms) || Math.abs(body.ms) > 500 || body.ms % 50 !== 0) return '소리 보정값을 확인하세요.';
       state.audioOffset = body.ms;
@@ -134,6 +138,7 @@ export function stageSnapshot(state, { scores, voteTotal, voteSides, now, voteUr
     active: state.active, attempt: round.attempt, name: matches[state.active].name,
     phase: round.phase === 'open' && now >= round.endsAt ? 'settling' : round.phase,
     fastUntil: round.fastUntil ?? 0,
+    ...(showDisplay && { displayRatio: state.displayRatio ?? 'auto' }),
     visible: round.visible, endsAt: round.endsAt, duration: state.durations[state.active], now,
     contestants: roundContestants(state, state.active), scores: admin || round.visible && showDisplay ? scores : null,
     voteTotal, voteUrl,
