@@ -17,6 +17,7 @@ export const roundSides = (state, index = state.active) =>
 const roundContestants = (state, index) => roundSides(state, index).map(id => candidates[id] || null);
 
 export function closeRound(state, scores) {
+  state.qr = null;
   const round = currentRound(state);
   const [left, right] = roundSides(state);
   round.finalScores = scores;
@@ -57,6 +58,7 @@ export function changeStage(state, body, scores, now) {
     if (error) return error;
   }
   if (checkpoint) {
+    state.qr = null;
     state.history = [{ id: randomUUID(), at: now, action: body.action, data: before }, ...history].slice(0, 8);
   }
   state.revision = revision + 1;
@@ -84,6 +86,7 @@ export function applyCommand(state, body, scores, now) {
       return null;
     case 'extend':
       if (round.phase !== 'open' || now >= round.endsAt || state.durations[state.active] > 165) break;
+      if (round.endsAt - now <= 5000) state.qr = null;
       round.endsAt += 15000;
       state.durations[state.active] += 15;
       return null;
@@ -93,9 +96,16 @@ export function applyCommand(state, body, scores, now) {
       return null;
     case 'visibility':
       if (round.phase !== 'closed' || round.rehearsal) break;
+      state.qr = null;
       round.rehearsal = null;
       round.visible = !round.visible;
       round.reveal = round.visible ? { at: now, speed: state.revealSpeed ?? 1, audioOffset: state.audioOffset ?? 0, scores } : null;
+      return null;
+    case 'qr':
+      if (typeof body.show !== 'boolean') break;
+      if (body.show && ((round.rehearsal ?? round.reveal)?.at > now - 10000 ||
+          (round.phase === 'open' && round.endsAt - now <= 5000))) break;
+      state.qr = { show: body.show, id: randomUUID() };
       return null;
     case 'displayRatio':
       if (!['auto', '4:3'].includes(body.ratio)) return '강당 화면 비율을 확인하세요.';
@@ -115,9 +125,11 @@ export function applyCommand(state, body, scores, now) {
           !body.scores.every(score => Number.isInteger(score) && score >= 0 && score <= 999)) {
         return '예시 투표수는 후보별로 0~999표를 입력하세요.';
       }
+      state.qr = null;
       round.rehearsal = { at: now, speed: state.revealSpeed ?? 1, audioOffset: state.audioOffset ?? 0, scores: body.scores };
       return null;
     case 'endRehearsal':
+      state.qr = null;
       round.rehearsal = null;
       return null;
     case 'next':
@@ -138,7 +150,7 @@ export function stageSnapshot(state, { scores, voteTotal, voteSides, now, voteUr
     active: state.active, attempt: round.attempt, name: matches[state.active].name,
     phase: round.phase === 'open' && now >= round.endsAt ? 'settling' : round.phase,
     fastUntil: round.fastUntil ?? 0,
-    ...(showDisplay && { displayRatio: state.displayRatio ?? 'auto' }),
+    ...(showDisplay && { displayRatio: state.displayRatio ?? 'auto', qr: state.qr ?? null }),
     visible: round.visible, endsAt: round.endsAt, duration: state.durations[state.active], now,
     contestants: roundContestants(state, state.active), scores: admin || round.visible && showDisplay ? scores : null,
     voteTotal, voteUrl,

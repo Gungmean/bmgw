@@ -268,7 +268,7 @@ function VoteLights({ total, choices, shownScores, rehearsal }) {
 
 function Display() {
   const [game, connected] = useLive('display');
-  const [showQR, setShowQR] = useState(false);
+  const [localQR, setLocalQR] = useState(null);
   const [fullError, setFullError] = useState('');
   const seconds = useSeconds(game);
   const { contestants = [], scores, phase, visible, name, voteUrl, rehearsal } = game || {};
@@ -276,14 +276,27 @@ function Display() {
   const scoreVisible = visible || !!rehearsal;
   const shownScores = reveal?.scores || rehearsal?.scores || scores;
   const finalCountdown = phase === 'open' && seconds > 0 && seconds <= 5;
+  const qrKey = [game?.attempt, game?.qr?.id, phase === 'closed', visible, rehearsal?.at].join('/');
+  const qrAllowed = !reveal && phase !== 'settling' && (phase !== 'open' || seconds > 5);
+  const showQR = qrAllowed && (localQR?.key === qrKey ? localQR.show : game?.qr?.show);
+  function setShowQR(show) {
+    setLocalQR({ key: qrKey, show });
+    // A signed-in projection browser can also update the remote controls.
+    api('admin').then(admin => {
+      if (admin.attempt === game.attempt && admin.qr?.id === game.qr?.id) {
+        return api('admin', { action: 'qr', show, attempt: admin.attempt, revision: admin.revision });
+      }
+    }).catch(() => { /* Public displays retain their local controls. */ });
+  }
   useEffect(() => {
+    if (!showQR) return;
     const close = event => { if (event.key === 'Escape') setShowQR(false); };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
-  }, []);
+  }, [showQR, qrKey]);
   useEffect(() => {
-    if (finalCountdown || visible || rehearsal) setShowQR(false);
-  }, [finalCountdown, visible, rehearsal?.at]);
+    if (!qrAllowed) setLocalQR(null);
+  }, [qrAllowed]);
   async function fullscreen() {
     sound.unlock();
     try {
@@ -303,7 +316,7 @@ function Display() {
           {sound.enabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
           <span>{sound.failed ? "음원 오류" : !sound.enabled ? "소리 켜기" : sound.ready ? "소리 켜짐" : "음원 준비 중"}</span>
         </button>
-        <button onClick={() => { sound.unlock(); setShowQR(true); }} disabled={!game}><QrCode size={18} /> <span>투표 QR</span></button>
+        <button onClick={() => { sound.unlock(); setShowQR(true); }} disabled={!game || !qrAllowed}><QrCode size={18} /> <span>투표 QR</span></button>
         <button onClick={fullscreen} aria-label="전체 화면 전환"><Maximize size={18} /></button>
       </div>
     </header>
@@ -541,6 +554,11 @@ function Admin() {
         <div className="admin-stack">
           <section className="admin-panel control-panel">
             <div className="panel-title"><h2>{name}</h2><Status phase={phase} connected={online} /></div>
+            <div className="admin-actions">
+              <button className={game.qr?.show ? '' : 'primary'} disabled={busy || !online || counting || (rehearsal ?? game.reveal)?.at > game.now - RESULT_MS || (phase === 'open' && timeLeft <= 5)}
+                onClick={() => action('qr', { show: true })}><QrCode size={17} />강당 QR 띄우기</button>
+              <button disabled={busy || !online || counting} onClick={() => action('qr', { show: false })}><X size={17} />강당 QR 닫기</button>
+            </div>
             <div className="metrics"><div><span>현재 집계</span><strong>{total}<small>표</small></strong></div><div><span>남은 시간</span><strong>{timerText(timeLeft)}</strong></div><div><span>강당 득표수</span><strong>{rehearsal ? '예시 공개' : visible ? '공개' : '숨김'}</strong></div></div>
             <div className="admin-candidates">{contestants.map((candidate, index) => <div className="admin-candidate" key={index}>
               <strong>{candidate?.name || '대결 대기'}</strong><span>{scores[index]}표</span>
